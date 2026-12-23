@@ -3,17 +3,18 @@ use crate::gpu::{Arena, Buffer, Gpu, Image, ImageInfo, Result, vk_error};
 use crate::battle::Battle;
 use crate::effects::{Effects, FIXTURES, MAX_PIECES, MAX_SPARKS, Spark};
 use crate::scene::{FIGURES, FIRST_FIGURE, Instance, MESHES, SOLDIERS, Scene};
-use crate::panel::{MAX_QUADS, Screen};
-use ui::Quad;
+use crate::ui::{Ui, ATLAS, MAX_POINTS, Point};
+use crate::text::{MAX_GLYPHS, Text};
 use ash::vk::{self, Format, ImageLayout as Layout, ImageUsageFlags as Usage};
 use kit::math::{Mat4, Vec3, vec3};
 
 const FRAMES: usize = 2;
 const MAX_UNITS: usize = sim::MAX_UNITS;
-const MAX_PROPS: usize = 64;
+pub const MAX_PROPS: usize = 256;
 const LEVELS: usize = 4;
 const BUCKETS: usize = FIGURES * LEVELS * 2;
-const LISTS: u64 = 4096;
+const LISTS: u64 = 16384; // Matches the word offset in cull.slang.
+const _: () = assert!(BUCKETS * 20 <= LISTS as usize);
 const SHADOW_SIZE: u32 = 2048;
 const WOOD_SIZE: u32 = 2048;
 const WOOD_LEVELS: u32 = 12;
@@ -22,7 +23,7 @@ const SAMPLES: vk::SampleCountFlags = vk::SampleCountFlags::TYPE_4;
 const HDR_FORMAT: Format = Format::B10G11R11_UFLOAT_PACK32;
 const DEPTH_FORMAT: Format = Format::D32_SFLOAT;
 const SHADOW_FORMAT: Format = Format::D16_UNORM;
-pub const PASSES: [&str; 7] = ["sort", "shadow", "depth", "contact", "scene", "glow", "final"];
+pub const PASSES: [&str; 7] = ["sort", "shadow", "depth", "contact", "scene", "lens", "final"];
 
 mod slot {
     pub const WOOD_COLOR: u32 = 0;
@@ -31,10 +32,10 @@ mod slot {
     pub const AO_RAW: u32 = 4;
     pub const AO: u32 = 5;
     pub const HDR: u32 = 6;
-    pub const HALF: u32 = 7;
+    pub const LENS_SHARP: u32 = 7;
+    pub const LENS: u32 = 8;
     pub const BLOOM: u32 = 9;
     pub const BLOOM_LEVELS: u32 = 5;
-    pub const FONT: u32 = 14;
 }
 
 #[repr(C)]
@@ -47,9 +48,9 @@ struct Globals {
     right: Vec3,
     time: f32,
     up: Vec3,
-    pad_up: f32,
+    focus: f32,
     forward: Vec3,
-    pad_forward: f32,
+    aperture: f32,
     sun_direction: Vec3,
     sun_texel: f32,
     sun_color: Vec3,
@@ -68,7 +69,7 @@ struct Globals {
     marker_kind: f32,
     chosen: [f32; 2],
     chosen_radius: f32,
-    spare: f32,
+    map_sun: f32,
 }
 
 #[repr(C)]
@@ -111,7 +112,9 @@ struct Frame {
     pieces: Buffer,
     pieces_version: u64,
     sparks: Buffer,
-    quads: Buffer,
+    glyphs: Buffer,
+    ui: Buffer,
+    upload: Buffer,
 }
 
 struct Pipelines {
@@ -120,15 +123,18 @@ struct Pipelines {
     shadow: vk::Pipeline,
     depth: vk::Pipeline,
     scene: vk::Pipeline,
+    brick: vk::Pipeline,
     sky: vk::Pipeline,
     ring: vk::Pipeline,
     spark: vk::Pipeline,
     last: vk::Pipeline,
+    text: vk::Pipeline,
     ui: vk::Pipeline,
     wood: vk::Pipeline,
     ao: vk::Pipeline,
     ao_blur: vk::Pipeline,
-    halve: vk::Pipeline,
+    lens_prepare: vk::Pipeline,
+    lens_blur: vk::Pipeline,
     bloom_down: vk::Pipeline,
     bloom_up: vk::Pipeline,
 }
@@ -142,7 +148,8 @@ struct Targets {
     color: Image,
     ao_raw: Image,
     ao: Image,
-    half: Image,
+    lens_sharp: Image,
+    lens: Image,
     bloom: Image,
 }
 
@@ -167,8 +174,13 @@ pub struct Renderer {
     sized: Arena,
     meshes: Vec<Mesh>,
     geometry: Buffer,
+    workshop: Arena,
+    models: Option<Buffer>,
+    pub overhead: bool,
     irradiance: [[f32; 4]; 9],
     shadow: Image,
+    atlas: Image,
+    atlas_revision: u32,
     samplers: [vk::Sampler; 4],
     set_layout: vk::DescriptorSetLayout,
     set_pool: vk::DescriptorPool,
@@ -177,12 +189,12 @@ pub struct Renderer {
     targets: Option<Targets>,
     swapchain: Option<Swapchain>,
     vsync: bool,
+    pub blur: bool,
     stale: bool,
     instances: Buffer,
     draws: Buffer,
     template: Vec<vk::DrawIndexedIndirectCommand>,
     pub stats: Stats,
-    letters: [f32; 4],
     gpu: Gpu,
 }
 
@@ -329,31 +341,34 @@ impl Pipelines {
         };
         let spark = Raster { vertex: spirv!("spark_vs"), fragment: Some(spirv!("spark_fs")), ..ring };
         let last = Raster { fragment: Some(spirv!("final_fs")), color: Some(screen), depth: None, samples: vk::SampleCountFlags::TYPE_1, ..sky };
-        let ui = Raster { vertex: spirv!("ui_vs"), fragment: Some(spirv!("ui_fs")), blend: true, ..last };
+        let text = Raster { vertex: spirv!("text_vs"), fragment: Some(spirv!("text_fs")), blend: true, ..last };
         Ok(Pipelines {
             layout,
             cull: compute(gpu, layout, spirv!("cull"))?,
             shadow: raster(gpu, layout, &shadow)?,
             depth: raster(gpu, layout, &depth)?,
             scene: raster(gpu, layout, &scene)?,
+            brick: raster(gpu, layout, &Raster { compare: vk::CompareOp::GREATER, blend: true, ..scene })?,
             sky: raster(gpu, layout, &sky)?,
             ring: raster(gpu, layout, &ring)?,
             spark: raster(gpu, layout, &spark)?,
             last: raster(gpu, layout, &last)?,
-            ui: raster(gpu, layout, &ui)?,
+            text: raster(gpu, layout, &text)?,
+            ui: raster(gpu, layout, &Raster { vertex: spirv!("ui_vs"), fragment: Some(spirv!("ui_fs")), ..text })?,
             wood: compute(gpu, layout, spirv!("wood"))?,
             ao: compute(gpu, layout, spirv!("ao"))?,
             ao_blur: compute(gpu, layout, spirv!("ao_blur"))?,
-            halve: compute(gpu, layout, spirv!("halve"))?,
+            lens_prepare: compute(gpu, layout, spirv!("lens_prepare"))?,
+            lens_blur: compute(gpu, layout, spirv!("lens_blur"))?,
             bloom_down: compute(gpu, layout, spirv!("bloom_down"))?,
             bloom_up: compute(gpu, layout, spirv!("bloom_up"))?,
         })
     }
 
-    fn all(&self) -> [vk::Pipeline; 15] {
+    fn all(&self) -> [vk::Pipeline; 18] {
         [
-            self.cull, self.shadow, self.depth, self.scene, self.sky, self.ring, self.spark, self.last, self.ui, self.wood, self.ao, self.ao_blur,
-            self.halve, self.bloom_down, self.bloom_up,
+            self.cull, self.shadow, self.depth, self.scene, self.brick, self.sky, self.ring, self.spark, self.last, self.text, self.ui, self.wood, self.ao, self.ao_blur,
+            self.lens_prepare, self.lens_blur, self.bloom_down, self.bloom_up,
         ]
     }
 }
@@ -370,7 +385,7 @@ fn target(width: u32, height: u32, format: Format, usage: Usage, samples: vk::Sa
 }
 
 impl Renderer {
-    pub fn new(gpu: Gpu, font: &ui::font::Font, vsync: bool) -> Result<Renderer> {
+    pub fn new(gpu: Gpu, vsync: bool, custom: &[&[u8]]) -> Result<Renderer> {
         unsafe {
             let mut fixed = Arena::default();
             let one = vk::SampleCountFlags::TYPE_1;
@@ -455,11 +470,14 @@ impl Renderer {
                     pieces: gpu.buffer(&mut fixed, ((FIXTURES + MAX_PIECES) * size_of::<Instance>()) as u64, storage, true)?,
                     pieces_version: 0,
                     sparks: gpu.buffer(&mut fixed, (MAX_SPARKS * size_of::<Spark>()) as u64, storage, true)?,
-                    quads: gpu.buffer(&mut fixed, (MAX_QUADS * size_of::<Quad>()) as u64, storage, true)?,
+                    ui: gpu.buffer(&mut fixed, (MAX_POINTS * size_of::<Point>()) as u64, storage, true)?,
+                    upload: gpu.buffer(&mut fixed, (ATLAS * ATLAS * 4) as u64, vk::BufferUsageFlags::TRANSFER_SRC, true)?,
+                    glyphs: gpu.buffer(&mut fixed, (MAX_GLYPHS * 16) as u64, storage, true)?,
                 });
             }
 
             let sampled = Usage::SAMPLED | Usage::TRANSFER_DST;
+            let atlas = gpu.image(&mut fixed, &target(ATLAS, ATLAS, Format::R8G8B8A8_UNORM, sampled, one))?;
             let shadow = gpu.image(&mut fixed, &target(SHADOW_SIZE, SHADOW_SIZE, SHADOW_FORMAT, Usage::DEPTH_STENCIL_ATTACHMENT | Usage::SAMPLED, one))?;
             let wood_usage = sampled | Usage::STORAGE | Usage::TRANSFER_SRC;
             let wood_info = ImageInfo { levels: WOOD_LEVELS, ..target(WOOD_SIZE, WOOD_SIZE, Format::R8G8B8A8_UNORM, wood_usage, one) };
@@ -468,12 +486,10 @@ impl Renderer {
             let lit = gpu.image(&mut fixed, &ImageInfo { levels: 7, cube: true, ..target(128, 128, light_format, sampled, one) })?;
             let room = gpu.image(&mut fixed, &ImageInfo { cube: true, ..target(256, 256, light_format, sampled, one) })?;
 
-            let letters = gpu.image(&mut fixed, &target(font.size[0], font.size[1], Format::R8_UNORM, sampled, one))?;
-
             let pipelines = Pipelines::new(&gpu, set_layout, screen_format(&gpu)?.format)?;
             let ready = Layout::SHADER_READ_ONLY_OPTIMAL;
+            write_slot(&gpu, set, 0, 14, atlas.view, ready);
             write_slot(&gpu, set, 0, slot::SHADOW, shadow.view, ready);
-            write_slot(&gpu, set, 0, slot::FONT, letters.view, ready);
             write_slot(&gpu, set, 1, 0, lit.view, ready);
             write_slot(&gpu, set, 1, 1, room.view, ready);
             for (i, image) in wood.iter().enumerate() {
@@ -484,7 +500,7 @@ impl Renderer {
 
             let mut data: Vec<u8> = Vec::new();
             let mut meshes = Vec::new();
-            for file in MESHES {
+            for file in MESHES.into_iter().chain(custom.iter().copied()) {
                 let mesh = kit::mesh::read(file);
                 let mut lods = Vec::new();
                 for lod in &mesh.lods {
@@ -504,8 +520,6 @@ impl Renderer {
                 *v = f32::from_le_bytes(light[i * 4..i * 4 + 4].try_into().unwrap());
             }
             data.extend(&light[144..]);
-            let letters_at = data.len() as u64;
-            data.extend(font.pixels);
             use vk::BufferUsageFlags as B;
             let geometry = gpu.buffer(&mut fixed, geometry_size, B::STORAGE_BUFFER | B::INDEX_BUFFER | B::TRANSFER_DST, false)?;
             for lod in meshes.iter_mut().flat_map(|m| &mut m.lods) {
@@ -528,7 +542,7 @@ impl Renderer {
             gpu.device.begin_command_buffer(cmd, &begin).map_err(vk_error)?;
             gpu.device.cmd_copy_buffer(cmd, staging.raw, geometry.raw, &[vk::BufferCopy { src_offset: 0, dst_offset: 0, size: geometry_size }]);
             let to_copy = Layout::TRANSFER_DST_OPTIMAL;
-            gpu.barrier(cmd, &[(lit, Layout::UNDEFINED, to_copy), (room, Layout::UNDEFINED, to_copy), (letters, Layout::UNDEFINED, to_copy)]);
+            gpu.barrier(cmd, &[(lit, Layout::UNDEFINED, to_copy), (room, Layout::UNDEFINED, to_copy)]);
             let mut offset = geometry_size;
             for (image, size, level) in (0..7).map(|l| (lit, 128u32 >> l, l)).chain([(room, 256, 0)]) {
                 let region = vk::BufferImageCopy {
@@ -540,14 +554,7 @@ impl Renderer {
                 gpu.device.cmd_copy_buffer_to_image(cmd, staging.raw, image.raw, to_copy, &[region]);
                 offset += size as u64 * size as u64 * 24;
             }
-            let region = vk::BufferImageCopy {
-                buffer_offset: letters_at,
-                image_subresource: layers(0, 1),
-                image_extent: vk::Extent3D { width: font.size[0], height: font.size[1], depth: 1 },
-                ..Default::default()
-            };
-            gpu.device.cmd_copy_buffer_to_image(cmd, staging.raw, letters.raw, to_copy, &[region]);
-            gpu.barrier(cmd, &[(lit, to_copy, ready), (room, to_copy, ready), (letters, to_copy, ready)]);
+            gpu.barrier(cmd, &[(lit, to_copy, ready), (room, to_copy, ready)]);
 
             gpu.barrier(cmd, &[(wood[0], Layout::UNDEFINED, Layout::GENERAL), (wood[1], Layout::UNDEFINED, Layout::GENERAL)]);
             gpu.device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, pipelines.layout, 0, &[set], &[]);
@@ -571,8 +578,11 @@ impl Renderer {
                 sized: Arena::default(),
                 meshes,
                 geometry,
+                workshop: Arena::default(), models: None, overhead:false,
                 irradiance,
                 shadow,
+                atlas,
+                atlas_revision: 0,
                 samplers,
                 set_layout,
                 set_pool,
@@ -581,15 +591,99 @@ impl Renderer {
                 targets: None,
                 swapchain: None,
                 vsync,
+                blur: true,
                 stale: true,
                 instances,
                 draws,
                 template,
                 stats: Stats { passes: [0.0; 7], gpu: 0.0, triangles: 0, units: 0, video_memory: 0 },
-                letters: [font.size[0] as f32, font.size[1] as f32, font.em, font.reach],
                 gpu,
             })
         }
+    }
+
+    pub fn reset_atlas(&mut self) {
+        self.atlas_revision = 0;
+    }
+
+    // Vertex and index counts stay constant during a transform.
+    pub fn patch_models(&mut self, first: usize, files: &[Vec<u8>]) -> Result<()> {
+        let Some(buffer) = self.models else { return Ok(()) };
+        unsafe {
+            self.gpu.device.device_wait_idle().map_err(vk_error)?;
+        }
+        for (model, file) in self.meshes[MESHES.len() + first..].iter_mut().zip(files) {
+            let src = kit::mesh::read(file);
+            let data = &src.lods[0];
+            let dest = &model.lods[0];
+            let offset = dest.vertices - buffer.address;
+            if data.vertices.len() as u64 != dest.index_offset - offset || data.index_count != dest.index_count {
+                return Err("Workshop mesh topology changed during transform".into());
+            }
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.vertices.as_ptr(), buffer.mapped.add(offset as usize), data.vertices.len());
+                std::ptr::copy_nonoverlapping(
+                    data.indices.as_ptr(),
+                    buffer.mapped.add(dest.index_offset as usize),
+                    data.indices.len(),
+                );
+            }
+            model.center = src.center;
+            model.extent = src.extent;
+        }
+        Ok(())
+    }
+
+    // Workshop geometry has an independent lifetime. Never invalidate the embedded LOD tables.
+    pub fn replace_models(&mut self, chunks: &[impl AsRef<[u8]>]) -> Result<()> {
+        use vk::BufferUsageFlags as B;
+        if chunks.len() > MAX_PROPS {
+            return Err("More than 256 mesh chunks".into());
+        }
+        let mut bytes = Vec::new();
+        let mut models = Vec::new();
+        for file in chunks {
+            let mesh = kit::mesh::read(file.as_ref());
+            let l = &mesh.lods[0];
+            let vertices = bytes.len() as u64;
+            bytes.extend_from_slice(l.vertices);
+            let index_offset = bytes.len() as u64;
+            bytes.extend_from_slice(l.indices);
+            bytes.resize(bytes.len().next_multiple_of(4), 0);
+            models.push(Mesh {
+                center: mesh.center,
+                extent: mesh.extent,
+                lods: vec![Lod { vertices, index_offset, index_count: l.index_count }],
+            });
+        }
+        let mut arena = Arena::default();
+        let gpu = &self.gpu;
+        unsafe {
+            gpu.device.device_wait_idle().map_err(vk_error)?;
+        }
+        self.models = if bytes.is_empty() {
+            None
+        } else {
+            let buf = match gpu.buffer(&mut arena, bytes.len() as u64, B::STORAGE_BUFFER | B::INDEX_BUFFER, true) {
+                Ok(b) => b,
+                Err(e) => {
+                    arena.free(gpu);
+                    return Err(e);
+                }
+            };
+            unsafe {
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.mapped, bytes.len());
+            }
+            for m in &mut models {
+                m.lods[0].vertices += buf.address;
+            }
+            Some(buf)
+        };
+        self.workshop.free(gpu);
+        self.workshop = arena;
+        self.meshes.truncate(MESHES.len());
+        self.meshes.extend(models);
+        Ok(())
     }
 
     pub fn name(&self) -> &str {
@@ -670,14 +764,15 @@ impl Renderer {
                 color: gpu.image(arena, &target(w, h, HDR_FORMAT, Usage::COLOR_ATTACHMENT | sampled, one))?,
                 ao_raw: gpu.image(arena, &target(hw, hh, Format::R16G16_SFLOAT, storage, one))?,
                 ao: gpu.image(arena, &target(hw, hh, Format::R16G16_SFLOAT, storage, one))?,
-                half: gpu.image(arena, &target(hw, hh, wide, storage, one))?,
+                lens_sharp: gpu.image(arena, &target(hw, hh, wide, storage, one))?,
+                lens: gpu.image(arena, &target(hw, hh, wide, storage, one))?,
                 bloom: gpu.image(arena, &bloom_info)?,
             };
             let ready = Layout::SHADER_READ_ONLY_OPTIMAL;
             for (slot, image) in [(slot::DEPTH, targets.depth), (slot::HDR, targets.color)] {
                 write_slot(gpu, self.set, 0, slot, image.view, ready);
             }
-            let both = [(slot::AO_RAW, targets.ao_raw), (slot::AO, targets.ao), (slot::HALF, targets.half)];
+            let both = [(slot::AO_RAW, targets.ao_raw), (slot::AO, targets.ao), (slot::LENS_SHARP, targets.lens_sharp), (slot::LENS, targets.lens)];
             for (slot, image) in both {
                 write_slot(gpu, self.set, 0, slot, image.view, ready);
                 write_slot(gpu, self.set, 2, slot, image.view, Layout::GENERAL);
@@ -694,7 +789,7 @@ impl Renderer {
         }
     }
 
-    pub fn draw(&mut self, size: (u32, u32), scene: &Scene, battle: &Battle, effects: &Effects, camera: &Camera, marker: ([f32; 2], f32, bool), screen: &Screen, time: f32, capture: Option<&str>) -> Result<bool> {
+    pub fn draw(&mut self, size: (u32, u32), scene: &Scene, battle: &Battle, effects: &Effects, camera: &Camera, marker: ([f32; 2], f32, bool), text: &Text, ui: &Ui, time: f32, capture: Option<&str>) -> Result<bool> {
         if self.stale || self.targets.as_ref().is_none_or(|t| (t.width, t.height) != size) {
             self.resize(size.0, size.1)?;
         }
@@ -730,26 +825,35 @@ impl Renderer {
             let right = forward.cross(Vec3::UP).normalize();
             let up = right.cross(forward);
             let tan = (FOV * 0.5).tan();
-            let sun = vec3(-0.85, 0.42, -0.31).normalize();
-            let reach = (camera.now.distance * 0.75 * aspect.max(1.0)).clamp(12.0, 175.0);
+            let sun = scene.map_sun.unwrap_or_else(|| vec3(-0.85, 0.42, -0.31).normalize());
+            let reach = (camera.now.distance * 0.75 * aspect.max(1.0)).clamp(12.0, 175.0 * camera.map_size.scale() as f32);
             let texel = reach * 2.0 / SHADOW_SIZE as f32;
-            let sun_right = (-sun).cross(Vec3::UP).normalize();
+            // Directly overhead lights need a different reference for the shadow camera.
+            let reference = if sun.y > 0.9999 { vec3(0., 0., 1.) } else { Vec3::UP };
+            let sun_right = (-sun).cross(reference).normalize();
             let sun_up = sun_right.cross(-sun);
             let center = vec3(camera.now.focus.x, 0.0, camera.now.focus.z);
             let snap = |v: f32| (v / texel).round() * texel;
             let center = sun_right * snap(center.dot(sun_right)) + sun_up * snap(center.dot(sun_up)) + sun * center.dot(sun);
-            let range = 520.0;
+            let range = 520.0 * camera.map_size.scale() as f32;
             let globals = Globals {
-                view_projection: Mat4::perspective(FOV, aspect, NEAR) * Mat4::view(eye, forward, Vec3::UP),
-                sun_projection: Mat4::ortho(reach, range) * Mat4::view(center + sun * (range * 0.5), -sun, Vec3::UP),
+                view_projection: if self.overhead {
+                    let mut m=Mat4::ortho(camera.now.distance*tan, 20000.0);
+                    m.c[0][0]/=aspect;
+                    // The color pass uses reverse-Z, unlike the shadow pass.
+                    m.c[2][2]*=-1.;
+                    m.c[3][2]=1.;
+                    m*Mat4::view(camera.now.focus+Vec3::UP*10000.,-Vec3::UP,vec3(0.,0.,-1.))
+                } else {Mat4::perspective(FOV, aspect, NEAR) * Mat4::view(eye, forward, Vec3::UP)},
+                sun_projection: Mat4::ortho(reach, range) * Mat4::view(center + sun * (range * 0.5), -sun, reference),
                 eye,
                 near: NEAR,
                 right: right * (tan * aspect),
                 time: time % 60.0,
                 up: up * tan,
-                pad_up: 0.0,
+                focus: (camera.now.focus - eye).dot(forward).max(1.0),
                 forward,
-                pad_forward: 0.0,
+                aperture: if self.blur { 1.5 - 0.95 * kit::math::smoothstep(15.0, 70.0, camera.now.distance) } else { 0.0 },
                 sun_direction: sun,
                 sun_texel: texel,
                 sun_color: vec3(9.6, 7.3, 4.9),
@@ -768,37 +872,60 @@ impl Renderer {
                 marker_kind: marker.2 as u32 as f32,
                 chosen: [effects.chosen[0], effects.chosen[1]],
                 chosen_radius: effects.chosen[2],
-                spare: 0.0,
+                map_sun: if scene.map_sun.is_some() { 1.0 } else { 0.0 },
             };
             (frame.globals.mapped as *mut Globals).write(globals);
             if frame.version != battle.version {
-                std::ptr::copy_nonoverlapping(battle.units.as_ptr(), frame.units.mapped as *mut sim::UnitView, battle.units.len().min(MAX_UNITS));
+                let count = battle.units.len().min(MAX_UNITS);
+                let units = std::slice::from_raw_parts_mut(frame.units.mapped as *mut sim::UnitView, count);
+                units.copy_from_slice(&battle.units[..count]);
+                // During unloading the individual cargo fixtures replace the baked load.
+                // Keep the simulation and HUD loaded until the actual credit tick.
+                for unit in battle.board.deliveries.iter().map(|d| d.unit).chain(battle.board.salvage.iter().map(|s| s.unit)) {
+                    if let Some(truck) = units.get_mut(unit as usize)
+                        && truck.figure == crate::scene::TRUCK as u8 + 1 {
+                        truck.figure = crate::scene::TRUCK as u8;
+                    }
+                }
                 frame.version = battle.version;
             }
             if frame.pieces_version != effects.version {
                 std::ptr::copy_nonoverlapping(effects.pieces.as_ptr(), (frame.pieces.mapped as *mut Instance).add(FIXTURES), effects.pieces.len().min(MAX_PIECES));
                 frame.pieces_version = effects.version;
             }
-            let fixtures = std::slice::from_raw_parts_mut(frame.pieces.mapped as *mut Instance, FIXTURES);
-            for (i, slot) in fixtures.iter_mut().enumerate() {
-                *slot = effects.fixtures.get(i).copied().unwrap_or(std::mem::zeroed());
-            }
+            // Place active fixtures directly before the cached debris in the same buffer.
+            let fixture_slots = effects.fixtures.len().min(FIXTURES);
+            let first_fixture = FIXTURES - fixture_slots;
+            let fixtures = (frame.pieces.mapped as *mut Instance).add(first_fixture);
+            std::ptr::copy_nonoverlapping(effects.fixtures.as_ptr(), fixtures, fixture_slots);
             std::ptr::copy_nonoverlapping(effects.sparks.as_ptr(), frame.sparks.mapped as *mut Spark, effects.sparks.len().min(MAX_SPARKS));
             if frame.timed {
                 let counts = std::slice::from_raw_parts(frame.counts.mapped as *const vk::DrawIndexedIndirectCommand, BUCKETS);
                 let seen = &counts[..BUCKETS / 2];
-                self.stats.units = seen[..SOLDIERS * LEVELS].iter().map(|c| c.instance_count as usize).sum();
+                self.stats.units = seen[..SOLDIERS * LEVELS].iter()
+                    .chain(&seen[crate::scene::SPECIALIST * LEVELS..(crate::scene::SPECIALIST + sim::Kind::SPECIALISTS.len()) * LEVELS])
+                    .map(|c| c.instance_count as usize).sum();
                 self.stats.triangles = seen.iter().map(|c| c.instance_count as u64 * c.index_count as u64 / 3).sum();
             }
-            let mut quads = 0;
-            for part in screen.quads() {
-                let count = part.len().min(MAX_QUADS - quads);
-                std::ptr::copy_nonoverlapping(part.as_ptr(), (frame.quads.mapped as *mut Quad).add(quads), count);
-                quads += count;
-            }
+            std::ptr::copy_nonoverlapping(text.glyphs.as_ptr() as *const u8, frame.glyphs.mapped, text.glyphs.len() * 16);
             let cmd = frame.cmd;
             d.reset_command_pool(frame.pool, vk::CommandPoolResetFlags::empty()).map_err(vk_error)?;
             d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT)).map_err(vk_error)?;
+            let (points, revision) = ui.upload(frame.ui.mapped, frame.upload.mapped, self.atlas_revision)?;
+            if revision != self.atlas_revision {
+                let ready = Layout::SHADER_READ_ONLY_OPTIMAL;
+                let old = if self.atlas_revision == 0 { Layout::UNDEFINED } else { ready };
+                let dst = Layout::TRANSFER_DST_OPTIMAL;
+                gpu.barrier(cmd, &[(self.atlas, old, dst)]);
+                let region = vk::BufferImageCopy {
+                    image_subresource: layers(0, 1),
+                    image_extent: vk::Extent3D { width: ATLAS, height: ATLAS, depth: 1 },
+                    ..Default::default()
+                };
+                d.cmd_copy_buffer_to_image(cmd, frame.upload.raw, self.atlas.raw, dst, &[region]);
+                gpu.barrier(cmd, &[(self.atlas, dst, ready)]);
+                self.atlas_revision = revision;
+            }
             d.cmd_reset_query_pool(cmd, frame.queries, 0, PASSES.len() as u32 + 1);
             for point in [vk::PipelineBindPoint::GRAPHICS, vk::PipelineBindPoint::COMPUTE] {
                 d.cmd_bind_descriptor_sets(cmd, point, self.pipelines.layout, 0, &[self.set], &[]);
@@ -809,12 +936,16 @@ impl Renderer {
             let send = |p: &Push| d.cmd_push_constants(cmd, self.pipelines.layout, vk::ShaderStageFlags::ALL, 0, bytes(p));
             let bind = |p: vk::Pipeline| d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, p);
             let props = |skip: usize| {
+                // Benchmarks draw the embedded tabletop even when a custom map is loaded.
+                let external = self.models.filter(|_| scene.props.first().is_some_and(|(model, _)| *model >= MESHES.len()));
+                if let Some(b) = external { d.cmd_bind_index_buffer(cmd, b.raw, 0, vk::IndexType::UINT16); }
                 for (i, (model, _)) in scene.props.iter().enumerate().skip(skip) {
-                    let mesh = &self.meshes[*model as usize];
+                    let mesh = &self.meshes[*model];
                     let lod = &mesh.lods[0];
                     send(&Push { vertices: lod.vertices, center: mesh.center, extent: mesh.extent, ..base });
                     d.cmd_draw_indexed(cmd, lod.index_count, 1, (lod.index_offset / 2) as u32, 0, i as u32);
                 }
+                if external.is_some() { d.cmd_bind_index_buffer(cmd, self.geometry.raw, 0, vk::IndexType::UINT16); }
             };
             let units = |shadow: bool| {
                 let start = if shadow { BUCKETS / 2 } else { 0 };
@@ -851,15 +982,16 @@ impl Renderer {
                 for (slot, (_, p)) in fixed_props.iter_mut().zip(&scene.props) {
                     *slot = *p;
                 }
-                d.cmd_update_buffer(cmd, self.instances.raw, 0, std::slice::from_raw_parts(fixed_props.as_ptr() as *const u8, count * size_of::<Instance>()));
+                if count>0 {d.cmd_update_buffer(cmd, self.instances.raw, 0, std::slice::from_raw_parts(fixed_props.as_ptr() as *const u8, count * size_of::<Instance>()));}
                 d.cmd_update_buffer(cmd, self.draws.raw, 0, std::slice::from_raw_parts(self.template.as_ptr() as *const u8, BUCKETS * 20));
                 memory((S::ALL_TRANSFER, A::TRANSFER_WRITE), (S::COMPUTE_SHADER, A::SHADER_READ | A::SHADER_WRITE));
                 d.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, self.pipelines.cull);
                 send(&Push { vertices: frame.units.address, list: self.draws.address, ..base });
                 d.cmd_dispatch(cmd, (battle.units.len() as u32).div_ceil(64), 1, 1);
-                let pieces = (FIXTURES + effects.pieces.len().min(MAX_PIECES)) as u32;
-                if pieces > FIXTURES as u32 || !effects.fixtures.is_empty() {
-                    send(&Push { vertices: frame.pieces.address, list: self.draws.address, source: 1, target: pieces, ..base });
+                let pieces = (fixture_slots + effects.pieces.len().min(MAX_PIECES)) as u32;
+                if pieces != 0 {
+                    let vertices = frame.pieces.address + (first_fixture * size_of::<Instance>()) as u64;
+                    send(&Push { vertices, list: self.draws.address, source: 1, target: pieces, ..base });
                     d.cmd_dispatch(cmd, pieces.div_ceil(64), 1, 1);
                 }
                 let uses = S::VERTEX_SHADER | S::FRAGMENT_SHADER | S::DRAW_INDIRECT | S::ALL_TRANSFER;
@@ -874,7 +1006,7 @@ impl Renderer {
             begin(gpu, cmd, SHADOW_SIZE, SHADOW_SIZE, None, Some(shadow));
             area(SHADOW_SIZE, SHADOW_SIZE);
             bind(self.pipelines.shadow);
-            props(1);
+            props(usize::from(scene.props.first().is_some_and(|(_, p)| p.kind == 1)));
             units(true);
             d.cmd_end_rendering(cmd);
             gpu.barrier(cmd, &[(self.shadow, depth_out, ready)]);
@@ -916,21 +1048,40 @@ impl Renderer {
             d.cmd_draw(cmd, 3, 1, 0, 0);
             bind(self.pipelines.ring);
             d.cmd_draw(cmd, 6, globals.unit_count + 2, 0, 0);
+            // Draw just the falling brick over the opaque scene, testing depth
+            // without writing it. The cull pass has already placed its building.
+            if !effects.drops.is_empty() {
+                bind(self.pipelines.brick);
+                for drop in &effects.drops {
+                    let figure = (effects.fixtures[drop.fixture].kind & 255) as usize;
+                    let mesh = &self.meshes[FIRST_FIGURE + figure];
+                    let lod = &mesh.lods[0];
+                    let slot = globals.prop_count + MAX_UNITS as u32 + drop.fixture as u32;
+                    send(&Push {
+                        vertices: lod.vertices, center: mesh.center, extent: mesh.extent,
+                        target: 1, size: [drop.lift, drop.opacity], ..base
+                    });
+                    d.cmd_draw_indexed(cmd, drop.count, 1, (lod.index_offset / 2) as u32 + drop.first, 0, slot);
+                }
+            }
             if !effects.sparks.is_empty() {
                 bind(self.pipelines.spark);
                 send(&Push { instances: frame.sparks.address, ..base });
                 d.cmd_draw(cmd, effects.sparks.len().min(MAX_SPARKS) as u32 * 6, 1, 0, 0);
             }
             d.cmd_end_rendering(cmd);
-            gpu.barrier(cmd, &[(t.color, color_out, ready), (t.half, none, general), (t.bloom, none, general)]);
+            gpu.barrier(cmd, &[(t.color, color_out, ready), (t.lens_sharp, none, general), (t.bloom, none, general)]);
             stamp(5);
 
-            dispatch(self.pipelines.halve, 0, slot::HALF, hw, hh);
-            gpu.barrier(cmd, &[(t.half, general, ready)]);
+            dispatch(self.pipelines.lens_prepare, 0, slot::LENS_SHARP, hw, hh);
+            gpu.barrier(cmd, &[(t.lens_sharp, general, ready), (t.lens, none, general)]);
+            if self.blur {
+                dispatch(self.pipelines.lens_blur, 0, slot::LENS, hw, hh);
+            }
             let level = |l: u32| ((half(hw).max(16) >> l).max(1), (half(hh).max(16) >> l).max(1));
             for l in 0..slot::BLOOM_LEVELS {
                 let (w, h) = level(l);
-                let source = if l == 0 { slot::HALF } else { slot::BLOOM + l - 1 };
+                let source = if l == 0 { slot::LENS_SHARP } else { slot::BLOOM + l - 1 };
                 dispatch(self.pipelines.bloom_down, source, slot::BLOOM + l, w, h);
                 gpu.barrier(cmd, &[(t.bloom, general, general)]);
             }
@@ -940,7 +1091,7 @@ impl Renderer {
                 gpu.barrier(cmd, &[(t.bloom, general, general)]);
             }
             let screen = chain.images[index];
-            gpu.barrier(cmd, &[(screen, none, color_out)]);
+            gpu.barrier(cmd, &[(t.lens, general, ready), (screen, none, color_out)]);
             stamp(6);
 
             let output = attach(screen.view, color_out, vk::AttachmentLoadOp::DONT_CARE, vk::AttachmentStoreOp::STORE);
@@ -948,11 +1099,15 @@ impl Renderer {
             bind(self.pipelines.last);
             send(&base);
             d.cmd_draw(cmd, 3, 1, 0, 0);
-            if quads > 0 {
-                let [wide, high, em, reach] = self.letters;
+            if !text.glyphs.is_empty() {
+                bind(self.pipelines.text);
+                send(&Push { instances: frame.glyphs.address, extent: text.scale, ..base });
+                d.cmd_draw(cmd, text.glyphs.len() as u32 * 6, 1, 0, 0);
+            }
+            if points != 0 {
                 bind(self.pipelines.ui);
-                send(&Push { instances: frame.quads.address, extent: em, center: vec3(reach, 0.0, 0.0), size: [wide, high], ..base });
-                d.cmd_draw(cmd, quads as u32 * 6, 1, 0, 0);
+                send(&Push { instances: frame.ui.address, size: ui.size, ..base });
+                d.cmd_draw(cmd, points, 1, 0, 0);
             }
             d.cmd_end_rendering(cmd);
 
@@ -1097,6 +1252,7 @@ impl Drop for Renderer {
             for s in self.samplers {
                 d.destroy_sampler(s, None);
             }
+            self.workshop.free(&self.gpu);
             self.fixed.free(&self.gpu);
         }
     }

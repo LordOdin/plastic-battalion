@@ -12,6 +12,9 @@ SparkVarying vertex_main(uint id : SV_VulkanVertexID)
     float3 along = s.b - s.a;
     float size = length(along);
     along /= max(size, 1e-4);
+    // Medic pulse strokes follow the screen axes as the camera orbits.
+    if (s.spare != 0.0)
+        along = normalize(s.spare > 0.0 ? g.right : g.up);
     float3 middle = (s.a + s.b) * 0.5;
     float3 side = normalize(cross(along, middle - g.eye) + 1e-5);
     float pixel = length(middle - g.eye) * g.up_slope * 2.0 / g.resolution.y;

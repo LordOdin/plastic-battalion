@@ -1,0 +1,42 @@
+<rml>
+<head>
+<title>Plastic Battalion</title>
+<style>
+@style
+</style>
+</head>
+<body>
+<div id="hud">
+    <div class="bar panel">
+        <div class="menu key" action="menu"><img src="icons" rect="64 48 16 16"/><div>MENU</div><span>ESC</span></div>
+        <div id="score0" class="score green"></div>
+        <div id="score1" class="score tan"></div>
+    </div>
+    <div class="panel hq">
+        <div class="head"><img src="icons" rect="0 48 16 16"/><span id="team"></span><img class="bolt" src="icons" rect="80 48 8 8"/></div>
+        <div class="inset"><div id="radar" action="radar"></div></div>
+        <div class="row section"><div>SQUADS</div><div class="line"></div><div id="save" class="key" action="save">ASSIGN</div></div>
+        <div class="row groups" id="groups"></div>
+        <div class="row foot"><img class="bolt" src="icons" rect="80 48 8 8"/><img class="vents" src="icons" rect="0 66 132 6"/><img class="bolt" src="icons" rect="80 48 8 8"/></div>
+    </div>
+    <div id="profile" class="hidden"></div>
+    <div id="formation" class="row">
+        <div id="tip"></div>
+        <div id="units"></div>
+        <div class="orders-dock">
+            <div class="plate"><span>ORDERS</span><img class="hatch" src="icons" rect="0 74 60 6"/></div>
+            <div class="steel">
+                <div id="orders" class="row orders">
+                    <div class="key order" id="move" action="move"><img src="icons" rect="16 48 16 16"/>MOVE</div>
+                    <div class="key order" id="attack" action="attack"></div>
+                    <div class="key order" action="halt"><img src="icons" rect="48 48 16 16"/>STOP</div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div id="works" class="hidden"></div>
+</div>
+<div id="veil" class="hidden"><div class="panel sheet" id="sheet"></div></div>
+<div id="toast" class="hidden"></div>
+</body>
+</rml>

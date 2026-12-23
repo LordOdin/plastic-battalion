@@ -368,7 +368,7 @@ fn occlusion(m: &dyn Model, p: Vec3, n: Vec3, reach: f32) -> f32 {
     open / total
 }
 
-fn thickness(m: &dyn Model, p: Vec3, n: Vec3, reach: f32) -> f32 {
+pub fn thickness(m: &dyn Model, p: Vec3, n: Vec3, reach: f32) -> f32 {
     let mut travel = reach * 0.01;
     while travel < reach {
         let d = -m.distance(p - n * travel);
@@ -385,7 +385,10 @@ pub fn frame_of(m: &dyn Model) -> (Vec3, f32) {
     ((lo + hi) * 0.5, ((hi - lo) * 0.5).max_element())
 }
 
-pub fn finish(m: &dyn Model, lod: &Raw, detail: f32, reach: f32) -> (Vec<Vertex>, Vec<u16>) {
+pub fn finish(
+    m: &dyn Model, lod: &Raw, detail: f32, reach: f32,
+    thickness: fn(&dyn Model, Vec3, Vec3, f32) -> f32,
+) -> (Vec<Vertex>, Vec<u16>) {
     let (center, extent) = frame_of(m);
     let threads = std::thread::available_parallelism().map_or(4, |v| v.get());
     let mut vertices = vec![Vertex::default(); lod.positions.len()];

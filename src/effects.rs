@@ -1,10 +1,35 @@
 use crate::battle::Battle;
-use crate::scene::{BUILDING, FIRST_FIGURE, FLAG, HEAP, Instance, MESHES, PARTS as PIECES, SHARD, TALL};
+use crate::command::Ghost;
+use crate::scene::{FIRST_FIGURE, FLAG, Instance, MESHES, PARTS as PIECES, SHARD, TALL};
 use kit::math::{Quat, Vec3, vec3};
-use sim::{Event, HALF_X, HALF_Z, ONE, Obstacle, Pile, SITE};
+use sim::{Event, ONE, Obstacle, Pile, SITE, TowerWeapon};
 
 pub const MAX_PIECES: usize = 12288;
-pub const FIXTURES: usize = 512;
+mod delivery;
+mod melting;
+use melting::{Drawn, Melt, Pool};
+mod blast;
+mod medic;
+mod combat;
+use crate::sound::Noise;
+use sim::Kind;
+
+const TURRET: usize = PIECES + 1;
+const TRACK: usize = PIECES + 2;
+const RING: Vec3 = vec3(0., 2.1, -0.2);
+
+fn debris_mesh(shape: usize) -> usize {
+    match shape {
+        PIECES => SHARD,
+        TURRET => crate::scene::TURRET,
+        TRACK => crate::scene::TRACK,
+        _ => 2 + shape,
+    }
+}
+
+mod construction;
+// Space for simultaneous pickup hoses, their streams, and pools in mass battles.
+pub const FIXTURES: usize = 4096 + 2 * sim::CAP * (delivery::PIECES + 24);
 pub const MAX_SPARKS: usize = 4096;
 const PARTS: usize = 3;
 const GRAVITY: f32 = 620.0;
@@ -38,14 +63,19 @@ struct Body {
     slot: usize,
     shape: usize,
     still: f32,
+    age: f32,
     size: f32,
 }
 
 struct Shot {
+    army: usize,
     from: Vec3,
     to: Vec3,
     age: f32,
     hit: bool,
+    spit: bool,
+    weapon: Option<TowerWeapon>,
+    gun: Option<sim::Kind>,
 }
 
 struct Flash {
@@ -56,13 +86,26 @@ struct Flash {
 }
 
 pub struct Effects {
+    map_size: sim::MapSize,
     shapes: Vec<Shape>,
     bodies: Vec<Body>,
+    melts: Vec<Melt>,
+    pools: Vec<Pool>,
+    drawn: Vec<Drawn>,
+    spills: Vec<Pile>,
+    spilt: usize,
+    pool_dt: f32,
     shots: Vec<Shot>,
+    ordnance: blast::Ordnance,
+    healing: Vec<(u16, u16, f32)>,
     flashes: Vec<Flash>,
+    puffs: Vec<combat::Puff>,
+    pub noises: Vec<(Noise, Vec3, f32)>,
     scenery: Vec<Obstacle>,
     obstacles: Vec<Obstacle>,
     pub fixtures: Vec<Instance>,
+    assemblies: [construction::Assembly; sim::Make::ALL.len()],
+    pub drops: Vec<construction::Drop>,
     trails: Vec<(u16, Vec<Vec3>)>,
     trails_key: Vec<(u16, [i32; 2])>,
     march: f32,
@@ -73,6 +116,11 @@ pub struct Effects {
     next: usize,
     clock: f32,
     random: u32,
+}
+
+fn pile_stage(p: &Pile) -> u32 {
+    // Keep the last brick until the pile is exhausted.
+    (1 + (p.amount * 15 - 1) / p.full) as u32
 }
 
 fn shape(data: &[u8]) -> Shape {
@@ -128,13 +176,26 @@ fn way_out(o: &Obstacle, p: Vec3, margin: f32) -> Option<(Vec3, f32)> {
 impl Effects {
     pub fn new(obstacles: &[Obstacle]) -> Effects {
         Effects {
-            shapes: MESHES[FIRST_FIGURE + 2..FIRST_FIGURE + 2 + PIECES].iter().chain([&MESHES[FIRST_FIGURE + SHARD]]).map(|m| shape(m)).collect(),
+            map_size: sim::MapSize::Standard,
+            shapes: (0..=TRACK).map(|n| shape(MESHES[FIRST_FIGURE + debris_mesh(n)])).collect(),
             bodies: Vec::new(),
+            melts: Vec::new(),
+            pools: Vec::new(),
+            drawn: Vec::new(),
+            spills: Vec::new(),
+            spilt: 0,
+            pool_dt: 0.0,
             shots: Vec::new(),
+            ordnance: Default::default(),
+            healing: Vec::new(),
             flashes: Vec::new(),
+            puffs: Vec::new(),
+            noises: Vec::new(),
             scenery: obstacles.to_vec(),
             obstacles: obstacles.to_vec(),
             fixtures: Vec::with_capacity(FIXTURES),
+            assemblies: std::array::from_fn(construction::Assembly::load),
+            drops: Vec::with_capacity(2),
             trails: Vec::new(),
             trails_key: Vec::new(),
             march: 0.0,
@@ -152,33 +213,78 @@ impl Effects {
         self.scenery = obstacles.to_vec();
         self.obstacles = obstacles.to_vec();
         self.fixtures.clear();
+        self.drops.clear();
         self.trails.clear();
         self.trails_key.clear();
         self.bodies.clear();
+        self.melts.clear();
+        self.pools.clear();
+        self.drawn.clear();
+        self.spills.clear();
+        self.spilt = 0;
+        self.pool_dt = 0.0;
         self.shots.clear();
+        self.ordnance = Default::default();
+        self.healing.clear();
+        self.sparks.clear();
         self.flashes.clear();
+        self.puffs.clear();
+        self.noises.clear();
         self.pieces.clear();
         self.next = 0;
         self.version += 1;
     }
 
-    pub fn stand(&mut self, battle: &Battle, picked: Option<u16>, ghost: Option<(sim::Make, [f32; 2], bool)>) {
+    pub fn stand(&mut self, battle: &Battle, picked: Option<u16>, ghost: Option<Ghost<'_>>) {
         self.fixtures.clear();
+        self.drops.clear();
         self.chosen = [0.0; 3];
+        self.map_size = battle.board.size;
+        let dt = std::mem::take(&mut self.pool_dt);
+        self.draw_smoke();
+        self.ordnance.models(&mut self.fixtures);
+        for s in self.shots.iter().filter(|s| matches!(s.gun, Some(Kind::Tank | Kind::Rpg))) {
+            let rocket = s.gun == Some(Kind::Rpg);
+            let way = (s.to - s.from).normalize();
+            self.fixtures.push(Instance {
+                position: s.from + way * (s.age * SPEED), rotation: melting::toward(way),
+                scale: if rocket { 0.8 } else { 0.6 }, tint: TINTS[s.army ^ 1] * 1.3,
+                kind: if rocket { crate::scene::ROCKET } else { crate::scene::BOMB },
+            });
+        }
         if !battle.based {
+            self.puddles(battle, dt);
             return;
         }
         let real = |v: i32| v as f32 / ONE as f32;
+        self.show_treatment(battle, picked.is_none(), dt);
         self.obstacles.clear();
         self.obstacles.extend_from_slice(&self.scenery);
         let board = &battle.board;
         for (n, s) in board.sites.iter().enumerate().filter(|(_, s)| s.alive()) {
             let plan = s.make.plan();
             let make = s.make as usize;
-            self.obstacles.push(Obstacle::Rect { x: s.at[0], z: s.at[1], half_x: plan.half[0], half_z: plan.half[1], cos: ONE, sin: 0 });
-            let height = if s.built < plan.ticks { ((TALL[make] * s.built as f32 / plan.ticks as f32 + 0.45) * 100.0) as u32 } else { 0 };
+            if s.upgrade.is_some() {
+                let elapsed = (sim::Site::REFIT - s.upgrade_left) as f32 + battle.blend();
+                self.refit_smoke(vec3(real(s.at[0]), crate::scene::TALL[make], real(s.at[1])), elapsed);
+            }
+            if !s.make.walkable() {
+                self.obstacles.push(Obstacle::Rect { x: s.at[0], z: s.at[1], half_x: plan.half[0], half_z: plan.half[1], cos: ONE, sin: 0 });
+            }
+            let active = battle.building[s.army as usize] == Some(n as u16);
+            let ticks = if active { (s.built - 1) as f32 + battle.blend() } else { s.built as f32 };
+            let (next, drop) = self.assemblies[make].frame(self.fixtures.len(), ticks / plan.ticks as f32, active);
+            // Queued wall sections show their base plate while the dozer approaches.
+            let next = if s.make == sim::Make::Wall && next == 1 && !active { 2 } else { next };
+            if let Some(drop) = drop { self.drops.push(drop); }
             if picked == Some(n as u16) {
-                self.chosen = [real(s.at[0]), real(s.at[1]), real(plan.half[0]).hypot(real(plan.half[1])) + 0.9];
+                let radius = if matches!(s.make, sim::Make::Tower | sim::Make::Pillbox) && s.ready() {
+                    let edge = if s.weapon == Some(TowerWeapon::Flamethrower) { real(plan.half[0]) } else { 0.0 };
+                    s.tower_range() as f32 + edge
+                } else {
+                    real(plan.half[0]).hypot(real(plan.half[1])) + 0.9
+                };
+                self.chosen = [real(s.at[0]), real(s.at[1]), radius];
             }
             let mark = if picked == Some(n as u16) { 2 } else { 0 };
             self.fixtures.push(Instance {
@@ -186,18 +292,13 @@ impl Effects {
                 scale: 1.0,
                 rotation: Quat::axis_angle(Vec3::UP, s.army as f32 * std::f32::consts::PI),
                 tint: TINTS[(s.army & 1) as usize],
-                kind: BUILDING + make as u32 | mark << 8 | height << 16,
+                kind: construction::figure(s.make) | mark << 8 | next << 16,
             });
         }
         for (n, p) in board.piles.iter().enumerate().filter(|(_, p)| !p.scrap && p.amount > 0) {
             self.obstacles.push(Obstacle::Circle { x: p.at[0], z: p.at[1], radius: Pile::RADIUS });
-            self.fixtures.push(Instance {
-                position: vec3(real(p.at[0]), 0.0, real(p.at[1])),
-                scale: 0.45 + 0.6 * (p.amount as f32 / p.full as f32).sqrt(),
-                rotation: Quat::axis_angle(Vec3::UP, n as f32 * 2.1),
-                tint: vec3(1.0, 1.0, 1.0),
-                kind: HEAP,
-            });
+            let center = vec3(real(p.at[0]), 0.0, real(p.at[1]));
+            delivery::pile(battle, n, center, pile_stage(p), &mut self.fixtures);
         }
         self.point(battle);
         for (n, trail) in &self.trails {
@@ -219,15 +320,27 @@ impl Effects {
                 }
             }
         }
-        if let Some((make, at, good)) = ghost {
+        let mut preview = |make: sim::Make, at: [f32; 2], good: bool| {
             self.fixtures.push(Instance {
                 position: vec3(at[0], 0.0, at[1]),
                 scale: 1.0,
                 rotation: Quat::axis_angle(Vec3::UP, battle.side as f32 * std::f32::consts::PI),
                 tint: if good { vec3(0.12, 0.7, 0.1) } else { vec3(0.9, 0.06, 0.03) },
-                kind: BUILDING + make as u32 | 3 << 8,
+                kind: construction::figure(make) | 3 << 8,
             });
+        };
+        match ghost {
+            Some(Ghost::Building(make, at, good)) => preview(make, at, good),
+            Some(Ghost::Wall(wall)) => {
+                for &at in &wall.sections {
+                    preview(sim::Make::Wall, at.map(real), wall.valid);
+                }
+            }
+            None => {}
         }
+        delivery::draw(battle, &mut self.fixtures);
+        self.puddles(battle, dt);
+        self.suction(battle);
         self.fixtures.truncate(FIXTURES);
     }
 
@@ -281,14 +394,87 @@ impl Effects {
             (vec3(x, 0.0, z), sin / l, cos / l)
         };
         match event {
+            Event::Heal { from, to } => self.healing.push((from, to, 0.)),
+            Event::Launch { from, point, ticks } => {
+                let (at, sin, cos) = spot(from);
+                let unit = &battle.units[from as usize];
+                let gun = unit.specialist().unwrap_or(Kind::Artillery);
+                let hand = match gun {
+                    Kind::Grenadier => vec3(-0.83, 4.64, -0.63),
+                    Kind::Mortar => vec3(0., 3.95, 2.72),
+                    _ => vec3(0., 5.5, 3.97),
+                };
+                let start = at + vec3(hand.x * cos + hand.z * sin, hand.y, hand.z * cos - hand.x * sin);
+                self.ordnance.fire(start, point, ticks, (unit.army & 1) as usize, gun);
+                if gun == Kind::Grenadier {
+                    self.noises.push((Noise::Throw, at, 1.));
+                } else {
+                    self.noises.push((Noise::Thump, at, 1.));
+                    let pitch = if gun == Kind::Mortar { 0.3 } else { 0.6 };
+                    self.muzzle(start, vec3(sin * pitch, 1., cos * pitch), false);
+                }
+            }
+            Event::Blast { at, from, radius } => {
+                let grenade = from & SITE == 0 && radius == sim::GRENADE_RADIUS;
+                let (army, size) = if from & SITE != 0 {
+                    let site = &battle.board.sites[(from & !SITE) as usize];
+                    (site.army, if site.make == sim::Make::HeavyMine { 1.3 } else { 0.85 })
+                } else {
+                    (battle.units[from as usize].army, if grenade { 1. } else { 1.2 })
+                };
+                self.ordnance.impact(at, radius);
+                let pos = vec3(at[0] as f32 / ONE as f32, 0.3, at[1] as f32 / ONE as f32);
+                self.blast(pos, (army & 1) as usize, size, grenade);
+                self.noises.push((Noise::Boom, pos, 1.));
+            }
             Event::Shot { from, to, hit } => {
                 let (at, sin, cos) = spot(from);
                 let aim = spot(to).0;
                 let tower = from & SITE != 0;
-                let muzzle = MUZZLES[(from as usize * 7 % 5 < 2) as usize];
-                let from = if tower {
+                let spit = !tower && battle.board.swarm.is_some() && battle.units[from as usize].army & 1 != 0;
+                let gun = if tower { None } else { battle.units[from as usize].specialist().or_else(|| battle.armor(from as usize)) };
+                let weapon = match gun {
+                    Some(Kind::Sniper) => Some(TowerWeapon::Sniper),
+                    Some(Kind::MachineGunner) => Some(TowerWeapon::MachineGun),
+                    Some(Kind::Flamethrower) => Some(TowerWeapon::Flamethrower),
+                    _ if tower => {
+                        let site = &battle.board.sites[(from & !SITE) as usize];
+                        if site.make == sim::Make::Pillbox { Some(TowerWeapon::MachineGun) } else { site.weapon }
+                    }
+                    _ => None,
+                };
+                let (noise, gain, bright) = match (gun, weapon) {
+                    _ if spit => (Noise::Splat, 0.55, 0.6),
+                    (Some(Kind::Rpg), _) => (Noise::Rocket, 1., 1.8),
+                    (Some(Kind::Tank), _) => (Noise::Cannon, 1., 2.4),
+                    (Some(Kind::HalfTrack), _) | (_, Some(TowerWeapon::MachineGun)) => (Noise::Shot, 0.42, 1.25),
+                    (_, Some(TowerWeapon::Sniper)) => (Noise::Crack, 1., 1.5),
+                    (_, Some(TowerWeapon::Flamethrower)) => (Noise::Splat, 0.6, 1.25),
+                    _ => (Noise::Shot, if tower { 1. } else { 0.7 }, 1.),
+                };
+                self.noises.push((noise, at, gain));
+                let army = if to & SITE != 0 { battle.board.sites[(to & !SITE) as usize].army } else { battle.units[to as usize].army } as usize & 1;
+                let muzzle = match gun {
+                    Some(Kind::Rpg) => vec3(-0.47, 4.14, 3.11),
+                    Some(Kind::Sniper) => vec3(-0.02, 3.15, 3.27),
+                    Some(Kind::MachineGunner) => vec3(-0.34, 1.05, 3.56),
+                    Some(Kind::Flamethrower) => MUZZLES[1],
+                    Some(Kind::FieldMedic) => vec3(0.42, 3.47, 1.92),
+                    Some(Kind::Sergeant) => vec3(0.43, 4.11, 2.3),
+                    Some(sim::Kind::HalfTrack) => vec3(0., 3.42, 1.96),
+                    Some(sim::Kind::Tank) => vec3(0., 2.86, 4.61),
+                    _ => MUZZLES[(from as usize * 7 % 5 < 2) as usize],
+                };
+                let from = if spit {
+                    let size = 1 << battle.board.swarm.as_ref().unwrap().units[from as usize].bug_size();
+                    at + vec3(sin, 1.05, cos) * size as f32
+                } else if tower {
                     let way = (aim - at).normalize();
-                    at + way * 2.6 + vec3(0.0, 10.2, 0.0)
+                    if battle.board.sites[(from & !SITE) as usize].make == sim::Make::Pillbox {
+                        at + way * 3.55 + vec3(0., 2.95, 0.)
+                    } else {
+                        at + way * 2.6 + vec3(0., 10.2, 0.)
+                    }
                 } else {
                     at + vec3(muzzle.x * cos + muzzle.z * sin, muzzle.y, muzzle.z * cos - muzzle.x * sin)
                 };
@@ -299,21 +485,53 @@ impl Effects {
                     let near = vec3((from.x - aim.x).clamp(-half[0], half[0]), 0.0, (from.z - aim.z).clamp(-half[1], half[1]));
                     aim + near * 0.8 + vec3(spread.x * 1.5, 2.4 + spread.y * 1.6, spread.z * 1.5)
                 } else {
-                    aim + vec3(0.0, 3.0, 0.0) + self.scatter(0.4)
+                    let height = match battle.units[to as usize].specialist() {
+                        Some(Kind::MachineGunner) => 0.85,
+                        Some(Kind::Sniper) => 2.25,
+                        _ => 3.,
+                    };
+                    aim + vec3(0., height, 0.) + self.scatter(0.4)
                 };
                 let way = (to - from).normalize();
                 if !hit {
                     to = to + way * (14.0 + self.chance() * 8.0) + self.scatter(2.2);
                     to.y = to.y.max(0.1);
                 }
-                self.shots.push(Shot { from, to, age: 0.0, hit });
-                self.flashes.push(Flash { at: from, way, size: 1.0, age: 0.0 });
+                self.shots.push(Shot { army, from, to, age: 0.0, hit, spit, weapon, gun });
+                if spit { return; }
+                if gun == Some(Kind::Tank) {
+                    self.muzzle(from, way, true);
+                } else if gun == Some(Kind::Rpg) {
+                    self.backblast(from, -way);
+                } else {
+                    self.flashes.push(Flash { at: from, way, size: bright, age: 0.0 });
+                }
             }
-            Event::Fall { unit, by, truck } => {
-                if truck {
+            Event::Fall { unit, by, kind, blast } => {
+                let burst = blast.map(|b| vec3(b[0] as f32 / ONE as f32, 0.0, b[1] as f32 / ONE as f32));
+                self.noises.push((Noise::Break, spot(unit).0, 1.0));
+                if battle.board.swarm.is_some() && battle.units[unit as usize].army & 1 == 1 {
+                    self.drops(spot(unit).0 + Vec3::UP, 18.0, 8, vec3(0.4, 0.055, 0.02));
+                    return;
+                }
+                if !kind.infantry() {
+                    let tank = kind == Kind::Tank;
                     let (at, sin, cos) = spot(unit);
                     let army = (battle.units[unit as usize].army & 1) as usize;
-                    for _ in 0..7 {
+                    self.blast(at + vec3(0.0, 1.5, 0.0), army, if tank { 1.5 } else { 1.0 }, false);
+                    if tank {
+                        let turn = Quat::axis_angle(Vec3::UP, sin.atan2(cos));
+                        let (up, spin) = (self.scatter(24.0) + vec3(0.0, 150.0, 0.0), self.scatter(9.0));
+                        self.throw(at + turn.rotate(RING), turn, up, spin, TURRET, 1.0, army);
+                        for side in [-1.0, 1.0] {
+                            let out = turn.rotate(vec3(side, 0.0, 0.0));
+                            let (way, spin) = (out * 48.0 + self.scatter(16.0) + vec3(0.0, 62.0, 0.0), self.scatter(10.0));
+                            self.throw(at + out * 1.72 + vec3(0.0, 0.85, 0.0), turn, way, spin, TRACK, 1.0, army);
+                        }
+                    }
+                    self.drops(at + vec3(0.0, 2.5, 0.0), 55.0, 26, TINTS[army] * 1.9);
+                    self.noises.push((Noise::Boom, at, 0.8));
+                    for _ in 0..if tank { 26 } else { 16 } {
                         let (way, spin) = (self.scatter(38.0) + vec3(0.0, 60.0, 0.0), self.scatter(16.0));
                         let from = at + self.scatter(1.0) + vec3(0.0, 1.8, 0.0);
                         self.throw(from, Quat::axis_angle(Vec3::UP, sin.atan2(cos)), way, spin, PIECES, 0.7, army);
@@ -322,16 +540,29 @@ impl Effects {
                     return;
                 }
                 let (at, sin, cos) = spot(unit);
-                let push = (at - spot(by).0).normalize();
+                let away = at - burst.unwrap_or_else(|| spot(by).0);
+                let push = away.normalize();
                 let army = (battle.units[unit as usize].army & 127) as usize;
-                let first = (unit as usize * 7 % 5 < 2) as usize * PARTS;
+                let charging = match kind {
+                    Kind::Soldier => unit as usize * 7 % 5 < 2,
+                    Kind::Flamethrower | Kind::FieldMedic => true,
+                    _ => false,
+                };
+                let first = charging as usize * PARTS;
+                let (hard, high) = if burst.is_some() { (1.9 - (away.length() * 0.12).min(0.8), 2.1) } else { (1.0, 1.0) };
                 let turn = Quat::axis_angle(Vec3::UP, sin.atan2(cos));
                 for part in 0..PARTS {
                     let shape = first + part;
                     let (forward, lift, tumble) = [(34.0, 26.0, 11.0), (46.0, 52.0, 11.0), (62.0, 92.0, 18.0)][part];
-                    let speed = push * (forward * (1.0 + self.chance() * 0.4)) + vec3(0.0, lift * (1.0 + self.chance() * 0.4), 0.0) + self.scatter(forward * 0.4);
-                    let spin = Vec3::UP.cross(push) * tumble + self.scatter(tumble * 0.6);
+                    let speed = push * (forward * hard * (1.0 + self.chance() * 0.4)) + vec3(0.0, lift * high * (1.0 + self.chance() * 0.4), 0.0) + self.scatter(forward * 0.4);
+                    let spin = Vec3::UP.cross(push) * (tumble * hard) + self.scatter(tumble * 0.6);
                     self.throw(at, turn, speed, spin, shape, 1.0, army.min(1));
+                }
+                let middle = at + vec3(0.0, 2.6, 0.0);
+                self.chips(middle, push * (30.0 * hard), 42.0 * hard, if burst.is_some() { 6 } else { 3 }, 0.42, army.min(1));
+                self.drops(middle, 34.0 * hard, if burst.is_some() { 5 } else { 2 }, TINTS[army.min(1)] * 1.7);
+                if !battle.based {
+                    self.spill([at.x, at.z], army.min(1));
                 }
                 self.version += 1;
             }
@@ -340,7 +571,12 @@ impl Effects {
                 let half = s.make.plan().half.map(|v| v as f32 / ONE as f32);
                 let at = spot(site | SITE).0;
                 let push = (at - spot(by).0).normalize();
-                let count = (half[0] * half[1] * 2.2) as usize;
+                let count = (half[0] * half[1] * 3.4) as usize;
+                self.noises.push((Noise::Crash, at, 1.0));
+                for _ in 0..3 {
+                    let c = self.scatter(0.6);
+                    self.blast(at + vec3(c.x * half[0], 2.0, c.z * half[1]), (s.army & 1) as usize, 1.3, false);
+                }
                 for _ in 0..count {
                     let c = self.scatter(1.0);
                     let from = at + vec3(c.x * half[0] * 0.9, (c.y * 0.5 + 0.5) * TALL[s.make as usize] * 0.8 + 0.4, c.z * half[1] * 0.9);
@@ -352,17 +588,20 @@ impl Effects {
                 }
                 self.version += 1;
             }
-            Event::Swept { x, z, worth } => {
+            Event::Swept { x, z, worth, by } => {
                 let at = vec3(x as f32 / ONE as f32, 0.0, z as f32 / ONE as f32);
                 let mut near: Vec<(f32, usize)> = (0..self.pieces.len())
-                    .filter(|&i| self.pieces[i].scale > 0.0)
+                    .filter(|&i| self.pieces[i].scale > 0.0 && self.drawn.iter().all(|d| d.slot != i))
                     .map(|i| ((self.pieces[i].position - at).length(), i))
                     .filter(|n| n.0 < 14.0)
                     .collect();
                 near.sort_by(|a, b| a.0.total_cmp(&b.0));
                 for &(_, i) in near.iter().take(worth as usize * PARTS / 8 + 1) {
-                    self.pieces[i].scale = 0.0;
+                    let (truck, yaw) = delivery::truck_pose(battle, by as usize);
+                    let tip = truck + Quat::axis_angle(Vec3::UP, yaw).rotate(kit::bricks::BED) + Vec3::UP * 0.8;
+                    self.drawn.push(Drawn { slot: i, from: self.pieces[i].position, size: self.pieces[i].scale, age: 0.0, tip });
                     self.bodies.retain(|b| b.slot != i);
+                    self.melts.retain(|m| m.slot != i);
                 }
                 self.version += 1;
             }
@@ -370,18 +609,20 @@ impl Effects {
     }
 
     fn throw(&mut self, at: Vec3, turn: Quat, speed: Vec3, spin: Vec3, shape: usize, size: f32, army: usize) {
-        let figure = if shape < PIECES { 2 + shape } else { SHARD };
+        let figure = debris_mesh(shape);
         let place = at + turn.rotate(self.shapes[shape].center * size);
         let piece = Instance { position: at, scale: size, rotation: turn, tint: TINTS[army], kind: figure as u32 };
         let slot = self.next % MAX_PIECES;
         self.next += 1;
         if slot < self.pieces.len() {
             self.bodies.retain(|b| b.slot != slot);
+            self.melts.retain(|m| m.slot != slot);
+            self.drawn.retain(|d| d.slot != slot);
             self.pieces[slot] = piece;
         } else {
             self.pieces.push(piece);
         }
-        self.bodies.push(Body { speed, spin, place, slot, shape, still: 0.0, size });
+        self.bodies.push(Body { speed, spin, place, slot, shape, still: 0.0, age: 0.0, size });
     }
 
     fn step(&mut self) {
@@ -398,7 +639,7 @@ impl Effects {
             if angle > 1e-5 {
                 piece.rotation = (Quat::axis_angle(body.spin.normalize(), angle) * piece.rotation).normalize();
             }
-            let over_table = body.place.x.abs() < HALF_X as f32 && body.place.z.abs() < HALF_Z as f32;
+            let over_table = body.place.x.abs() < self.map_size.x() as f32 && body.place.z.abs() < self.map_size.z() as f32;
             let mut deepest = 0.0f32;
             if over_table && body.place.y > -1.0 {
                 for point in &shape.points {
@@ -414,6 +655,9 @@ impl Effects {
                     }
                     let lever = arm.cross(Vec3::UP);
                     let bounce = if v.y < -24.0 { 1.38 } else { 1.0 };
+                    if v.y < -55.0 && self.noises.len() < 160 {
+                        self.noises.push((Noise::Clatter, body.place, (-v.y / 260.0).min(1.0) * (0.35 + size * 0.5).min(1.0)));
+                    }
                     let up = -v.y * bounce / (1.0 + lever.dot(lever) / inertia);
                     let slide = vec3(v.x, 0.0, v.z);
                     let rate = slide.length();
@@ -435,12 +679,20 @@ impl Effects {
             }
             body.spin = body.spin * 0.996;
             let calm = deepest > 0.0 && body.speed.dot(body.speed) < 60.0 && body.spin.dot(body.spin) < 6.0;
-            body.still = if calm { body.still + STEP } else { 0.0 };
+            body.still = if calm { body.still + STEP } else { (body.still - STEP * 0.5).max(0.0) };
+            body.age += STEP;
+            let slow = body.speed.dot(body.speed) < 150.0 && body.place.y < 4.0;
+            let rested = over_table && (body.still > 0.3 || body.age > 6.0 || (body.age > 2.2 && slow));
             piece.position = body.place - piece.rotation.rotate(shape.center * size);
             if body.place.y < -80.0 {
                 piece.scale = 0.0;
             }
-            if body.still > 0.3 || body.place.y < -80.0 {
+            if rested {
+                let top = shape.points.iter().map(|p| piece.rotation.rotate(*p * size).y).fold(0.0, f32::max);
+                let wait = (body.slot * 37 % 100) as f32 * 0.012;
+                self.melts.push(Melt { shape: body.shape, slot: body.slot, from: piece.position, heart: body.place, depth: body.place.y + top + 0.15, size, age: -0.5 - wait });
+            }
+            if rested || body.place.y < -80.0 {
                 self.bodies.swap_remove(k);
             } else {
                 k += 1;
@@ -450,6 +702,8 @@ impl Effects {
 
     pub fn update(&mut self, dt: f32) {
         self.march = (self.march + dt) % 3000.0;
+        self.pool_dt += dt;
+        self.melt(dt);
         self.clock = (self.clock + dt).min(0.05);
         while self.clock >= STEP {
             self.clock -= STEP;
@@ -459,30 +713,87 @@ impl Effects {
             }
         }
         self.sparks.clear();
+        self.ordnance.draw(dt, &mut self.sparks);
+        self.update_smoke(dt);
         let mut landed = Vec::new();
+        let mut struck = Vec::new();
+        let mut smoke = Vec::new();
         self.shots.retain_mut(|s| {
             s.age += dt;
             let way = s.to - s.from;
+            if s.weapon == Some(TowerWeapon::Flamethrower) {
+                // Widen the jet as it leaves the tower. Each pulse lasts until the next shot.
+                let t = s.age / 0.2;
+                let side = way.cross(Vec3::UP).normalize();
+                for i in -3..=3 {
+                    if self.sparks.len() == MAX_SPARKS { break; }
+                    let k = i as f32;
+                    let flicker = (k * 7.5 + t * 12.).sin();
+                    let reach = (t * 5.).min(1.) * (0.94 + 0.06 * flicker);
+                    let tip = way * reach + side * ((k + flicker * 0.3) * way.length() * 0.12 * reach);
+                    let color = if i == 0 { vec3(12., 5., 0.4) } else { vec3(6., 0.85, 0.05) };
+                    self.sparks.push(Spark {
+                        a: s.from + tip * (0.1 + 0.12 * k.abs()), b: s.from + tip,
+                        width: 1.0 + reach * 0.7, strength: (1. - t).max(0.), color, spare: 0.,
+                    });
+                }
+                return t < 1.;
+            }
             let length = way.length();
-            let gone = s.age * SPEED;
-            if gone > length {
+            let speed = if s.spit { (sim::SPIT / ONE) as f32 * sim::TICKS_PER_SECOND as f32 } else { SPEED };
+            let gone = s.age * speed;
+            if gone >= length {
+                if s.hit || matches!(s.gun, Some(Kind::Tank | Kind::Rpg)) {
+                    struck.push((s.to, way.normalize(), s.army, s.gun));
+                }
                 if s.hit {
-                    landed.push(Flash { at: s.to, way: -way.normalize(), size: 0.45, age: 0.0 });
+                    landed.push(Flash { at: s.to, way: -way.normalize(), size: if s.gun == Some(sim::Kind::Tank) { 1.5 } else { 0.45 }, age: 0.0 });
                 }
                 return false;
             }
             let way = way * (1.0 / length);
+            if s.gun == Some(Kind::Rpg) {
+                let at = s.from + way * gone;
+                landed.push(Flash { at: at - way * 0.6, way: -way * 1.6, size: 0.8, age: FLASH * 0.3 });
+                let mut age = (s.age / 0.012).floor() * 0.012;
+                while age > (s.age - dt).max(0.) {
+                    smoke.push((s.from + way * (age * SPEED - 1.2), -way));
+                    age -= 0.012;
+                }
+                return true;
+            }
             if self.sparks.len() < MAX_SPARKS {
-                let tail = (gone - 5.0).max(0.0);
-                let color = vec3(9.0, 5.6, 1.6);
-                self.sparks.push(Spark { a: s.from + way * tail, width: 0.09, b: s.from + way * gone, strength: 0.95, color, spare: 0.0 });
+                let (trail, width, color) = match s.weapon {
+                    _ if s.spit => (2.4, 0.55, vec3(2.1, 9.0, 0.35)),
+                    _ if s.gun == Some(sim::Kind::Tank) => (6., 0.32, vec3(15., 5., 0.85)),
+                    Some(TowerWeapon::MachineGun) => (3.5, 0.13, vec3(12., 3.8, 0.6)),
+                    Some(TowerWeapon::Sniper) => (18., 0.11, vec3(3.5, 8., 12.)),
+                    _ => (5., 0.09, vec3(9., 5.6, 1.6)),
+                };
+                let tail = (gone - trail).max(0.0);
+                self.sparks.push(Spark { a: s.from + way * tail, width, b: s.from + way * gone, strength: 0.95, color, spare: 0.0 });
             }
             true
         });
         self.flashes.append(&mut landed);
+        for (at, back) in smoke {
+            self.rocket_smoke(at, back);
+        }
+        for (at, way, army, gun) in struck {
+            if matches!(gun, Some(Kind::Tank | Kind::Rpg)) {
+                self.blast(at, army, if gun == Some(Kind::Rpg) { 0.85 } else { 0.75 }, false);
+                self.noises.push((Noise::Boom, at, 1.));
+            } else {
+                self.noises.push((Noise::Chip, at, 0.6));
+                if self.bodies.len() < combat::BUSY / 2 {
+                    self.chips(at, way * 24., 30., 2, 0.26, army);
+                    self.version += 1;
+                }
+            }
+        }
         self.flashes.retain_mut(|f| {
             f.age += dt;
-            let left = 1.0 - f.age / FLASH;
+            let left = 1.0 - f.age.max(0.) / FLASH;
             if left > 0.0 && self.sparks.len() < MAX_SPARKS {
                 let color = vec3(16.0, 8.5, 2.4);
                 self.sparks.push(Spark { a: f.at, width: 0.42 * f.size * left, b: f.at + f.way * (1.1 * f.size), strength: left, color, spare: 0.0 });

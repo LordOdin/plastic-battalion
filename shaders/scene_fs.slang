@@ -8,6 +8,8 @@ float slot(float a, float lo, float hi, float soft)
 
 float window_light(float3 p)
 {
+    // Authored maps have their own window geometry and light direction.
+    if (push.globals.map_sun > 0.5) return 1.0;
     float3 s = push.globals.sun_direction;
     float t = (-190.0 - p.x) / s.x;
     float2 h = p.yz + s.yz * t;
@@ -30,17 +32,20 @@ float2 spiral(uint i, float count, float turn)
 float3 sun_shadow(float3 p, float3 n, float turn)
 {
     float texel = push.globals.sun_texel;
-    float3 biased = p + n * (texel * 1.5 + 0.004);
+    float slope = 1.0 - saturate(dot(n, push.globals.sun_direction));
+    float3 biased = p + n * (texel * (0.24 + 0.65 * slope) + 0.002);
     float4 s = mul(push.globals.sun_projection, float4(biased, 1.0));
     float2 uv = s.xy * 0.5 + 0.5;
     if (any(uv < 0.002) || any(uv > 0.998))
         return float3(1.0, 0.0, 0.0);
     float world_to_uv = 1.0 / (texel * 2048.0);
     float range = push.globals.sun_range;
-    float bias = 0.006 + max(texel - 0.012, 0.0) * 1.6;
+    float bias = 0.005 + texel * 0.12;
     float search = 0.35 * world_to_uv;
-    float sum = 0.0;
-    float hits = 0.0;
+    // Small casters can lie entirely between taps of the blocker search.
+    float center = textures[SHADOW].SampleLevel(point_clamp, uv, 0).r;
+    float hits = center < s.z - bias / range ? 1.0 : 0.0;
+    float sum = center * hits;
     for (uint i = 0; i < 12; i++)
     {
         float d = textures[SHADOW].SampleLevel(point_clamp, uv + spiral(i, 12.0, turn) * search, 0).r;
@@ -53,23 +58,58 @@ float3 sun_shadow(float3 p, float3 n, float turn)
     if (hits == 0.0)
         return float3(1.0, 0.0, 0.0);
     float gap = (s.z - sum / hits) * range;
-    float radius = clamp(gap * 0.05, texel * 1.2, 0.6) * world_to_uv;
+    float radius = clamp(gap * 0.035, texel * 0.85, 0.6) * world_to_uv;
     float lit = 0.0;
     for (uint i = 0; i < 16; i++)
         lit += textures[SHADOW].SampleCmpLevelZero(shadow_compare, uv + spiral(i, 16.0, turn) * radius, s.z - bias / range);
-    return float3(lit / 16.0, gap, hits / 12.0);
+    return float3(lit / 16.0, gap, hits / 13.0);
+}
+
+// Trace the first few shadow texels towards the Sun against the depth
+// prepass. The shadow map still handles distant and off-screen occluders.
+float contact_visibility(float3 p, float3 n, float jitter)
+{
+    Globals* g = push.globals;
+    float4 start = mul(g.view_projection, float4(p, 1.0));
+    if (start.w <= 1.0) return 1.0;
+    float footprint = 2.0 * start.w * g.up_slope / g.resolution.y;
+    float reach = clamp(g.sun_texel * 5.0, 0.16, 1.1);
+    float4 ray = mul(g.view_projection, float4(g.sun_direction * reach, 0.0));
+    float thickness = min(0.45, 0.09 + footprint * 2.0);
+    float occlusion = 0.0;
+    for (int i = 0; i < 8; i++)
+    {
+        float t = (i + 0.3 + 0.7 * jitter) / 8.0;
+        float4 at = start + t * ray;
+        float2 uv = at.xy * (0.5 / at.w) + 0.5;
+        if (any(uv <= 0.0) || any(uv >= 1.0)) break;
+        int2 pixel = int2(uv * g.resolution);
+        float z = view_depth(textures[DEPTH].Load(int3(pixel, 0)).r);
+        float gap = at.w - z;
+        if (gap <= 0.0 || gap >= thickness) continue;
+        // A sloped receiver can be nearer than the ray at the sampled
+        // pixel center. Reject coplanar hits to keep flat surfaces clean.
+        float2 ndc = (float2(pixel) + 0.5) * 2.0 / g.resolution - 1.0;
+        float3 hit = (g.forward + g.right * ndc.x - g.up * ndc.y) * z;
+        float height = dot(hit - (p - g.eye), n);
+        float strength = smoothstep(0.32, 0.85, height / footprint);
+        strength *= 1.0 - smoothstep(0.55, 1.0, gap / thickness);
+        occlusion = max(occlusion, strength * (1.0 - t * t));
+    }
+    return 1.0 - 0.82 * occlusion;
 }
 
 float screen_ao(float2 pixel, float depth)
 {
-    float2 uv = pixel / push.globals.resolution;
-    float2 at = uv * push.globals.half_resolution - 0.5;
+    float2 at = (pixel - 0.5) * 0.5;
     float2 base = (floor(at) + 1.0) / push.globals.half_resolution;
     float2 f = frac(at);
     float4 ao = textures[AO].GatherRed(linear_clamp, base);
     float4 z = textures[AO].GatherGreen(linear_clamp, base);
     float4 w = float4((1.0 - f.x) * f.y, f.x * f.y, f.x * (1.0 - f.y), (1.0 - f.x) * (1.0 - f.y)) + 0.001;
-    w /= 0.01 + abs(z - depth) / depth * 40.0;
+    float tolerance = max(0.03, depth * 4.0 * push.globals.up_slope / push.globals.resolution.y);
+    float4 delta = (z - depth) / tolerance;
+    w /= 1.0 + delta * delta;
     return dot(ao, w) / dot(w, 1.0);
 }
 
@@ -184,6 +224,8 @@ float4 fragment_main(Varying v) : SV_Target
     float turn = grain(v.clip.xy) * 2.0 * PI;
     float pane = window_light(v.world);
     float3 shade = pane > 0.001 ? sun_shadow(v.world, normalize(v.normal), turn) : float3(0.0, 1.0, 1.0);
+    if (shade.x > 0.01 && nl > 0.0)
+        shade.x = min(shade.x, contact_visibility(v.world, normalize(v.normal), turn / (2.0 * PI)));
     float3 light = push.globals.sun_color * pane;
 
     float3 half_way = normalize(view + sun);
@@ -210,7 +252,7 @@ float4 fragment_main(Varying v) : SV_Target
     }
 
     float near_ao = screen_ao(v.clip.xy, view_depth(v.clip.z));
-    float ao = min(baked, near_ao) * lerp(1.0, near_ao, 0.35);
+    float ao = min(baked, near_ao) * near_ao;
     float3 tint_ao = max(ao, ((ao * (2.0404 * diffuse - 0.3324) + (-4.7951 * diffuse + 0.6417)) * ao + (2.7552 * diffuse + 0.6903)) * ao);
     float3 bounce = irradiance(n);
     if (soft > 0.0)
@@ -226,8 +268,8 @@ float4 fragment_main(Varying v) : SV_Target
         ambient += float3(0.42, 0.85, 0.16) * (0.025 + 0.6 * pow(1.0 - nv, 2.5));
     if ((item.kind & 3) == 3)
         ambient += item.tint * (0.6 + 2.0 * pow(1.0 - nv, 2.0));
-    if (item.kind >> 16 != 0 && v.local.y > float(item.kind >> 16) * 0.01 - 0.22)
+    if ((item.kind & BUILDING) == 0 && item.kind >> 16 != 0 && team > 0.5 && (uint(round(v.surface.a * 255.0)) & 15) == (item.kind >> 16))
         ambient += float3(0.3, 0.17, 0.06);
 
-    return float4(clamp(direct * light + ambient, 0.0, 200.0), 1.0);
+    return float4(clamp(direct * light + ambient, 0.0, 200.0), push.target != 0 ? push.size.y : 1.0);
 }

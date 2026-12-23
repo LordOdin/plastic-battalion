@@ -1,210 +1,203 @@
 use crate::battle::Battle;
 use crate::camera::Camera;
 use crate::command::Command;
-use crate::keys::{Deed, Keys};
+use crate::text::{BLACK, GREEN, PLASTIC, RED, Text, WHITE};
 use kit::math::vec3;
-use sim::{FALLEN, HALF_X, HALF_Z, Make, ONE};
-use ui::font::Font;
-use ui::{Hit, Quad, Ui, Values};
+use sim::{Make, ONE};
 
-pub const MENU: [(Make, &str); 4] = [(Make::Barracks, "build:barracks"), (Make::Depot, "build:depot"), (Make::Tower, "build:tower"), (Make::Quarters, "build:headquarters")];
-pub const MAX_QUADS: usize = 8192;
-const HEIGHTS: [f32; 4] = [13.0, 6.0, 7.5, 13.5];
+pub const MENU: [(Make, &str); 12] = [(Make::Barracks, "Z"), (Make::Depot, "X"), (Make::Tower, "C"), (Make::Quarters, "V"), (Make::VehicleDepot, "N"), (Make::Wall, "L"),
+    (Make::Pillbox, "J"), (Make::Barricade, "K"), (Make::Spikes, "Y"), (Make::Glue, "U"), (Make::Mine, "I"), (Make::HeavyMine, "O")];
 
-pub enum Press {
-    Table,
-    Panel,
-    Map([f32; 2]),
+fn defense_hint(make: Make) -> Option<&'static str> {
+    Some(match make {
+        Make::Pillbox => "Automatic fire within 34 cm",
+        Make::Barricade => "Heavy barrier blocks movement and fire",
+        Make::Spikes => "Repeated damage to passing enemies",
+        Make::Glue => "Slows passing enemies to quarter speed",
+        Make::Mine => "Single use   /   Blasts nearby enemies",
+        Make::HeavyMine => "Single use   /   Enemy vehicles only",
+        _ => return None,
+    })
 }
 
-pub struct Screen {
-    pub ui: Ui,
-    pub under: Vec<Quad>,
-    pub over: Vec<Quad>,
-    pub cost: f32,
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Action {
+    Place(Make),
+    Train,
+    Cancel,
 }
 
-impl Screen {
-    pub fn new() -> Result<Screen, String> {
-        let mut ui = Ui::new(Font::read(include_bytes!("../assets/ui/font.bin")));
-        ui.load(include_str!("../assets/ui/screen.html"), include_str!("../assets/ui/screen.css")).map_err(|p| format!("screen.html, line {}: {}", p.line, p.says))?;
-        Ok(Screen { ui, under: Vec::with_capacity(256), over: Vec::with_capacity(2048), cost: 0.0 })
-    }
-
-    pub fn press(&mut self, at: [f32; 2], size: (u32, u32)) -> Press {
-        match self.ui.hit([at[0] * size.0 as f32, at[1] * size.1 as f32]) {
-            Hit::Nothing => Press::Table,
-            Hit::Panel | Hit::Action(_) => Press::Panel,
-            Hit::Map([x, y]) => Press::Map([(x * 2.0 - 1.0) * HALF_X as f32, (y * 2.0 - 1.0) * HALF_Z as f32]),
-        }
-    }
-
-    pub fn quads(&self) -> [&[Quad]; 3] {
-        [&self.under, &self.ui.quads, &self.over]
-    }
-
-    pub fn clear(&mut self) {
-        self.under.clear();
-        self.over.clear();
-    }
-
-    pub fn bars(&mut self, size: (u32, u32), battle: &Battle, command: &Command, camera: &Camera) {
-        let s = self.ui.scale();
-        let [dark, good, bad, work, plastic] = ["--dark", "--good", "--bad", "--work", "--plastic"].map(|n| self.ui.color(n));
-        for (n, site) in battle.board.sites.iter().enumerate().filter(|(_, s)| s.alive()) {
-            let plan = site.make.plan();
-            let picked = command.picked_site() == Some(n as u16);
-            let building = site.built < plan.ticks;
-            if !picked && !building && site.health >= plan.health && site.queue == 0 {
-                continue;
-            }
-            let at = site.at.map(|v| v as f32 / ONE as f32);
-            let Some(p) = camera.project(vec3(at[0], HEIGHTS[site.make as usize], at[1]), size.0 as f32 / size.1 as f32) else { continue };
-            let wide = (9.0 / p[2] * size.1 as f32).clamp(40.0 * s, 140.0 * s).round();
-            let low = [(p[0] * size.0 as f32 - wide * 0.5).round(), (p[1] * size.1 as f32 - 12.0 * s).round()];
-            let (tall, rim) = ((7.0 * s).round(), (2.0 * s).round());
-            let mut bar = |row: f32, part: f32, color| {
-                let y = low[1] - row * (tall + rim * 2.0);
-                let full = [wide + rim * 2.0, tall + rim * 2.0];
-                self.under.push(Quad::fill([low[0] - rim, y - rim], full, 0.0, dark));
-                self.under.push(Quad::fill([low[0], y], [(wide * part.clamp(0.0, 1.0)).max(1.0), tall], 0.0, color));
-            };
-            let health = site.health as f32 / plan.health as f32;
-            bar(0.0, health, if health > 0.35 { good } else { bad });
-            if building {
-                bar(1.0, site.built as f32 / plan.ticks as f32, work);
-            } else if let Some(kind) = site.make.trains().filter(|_| site.queue > 0 && site.army == battle.side) {
-                bar(1.0, site.progress as f32 / kind.ticks() as f32, plastic);
-            }
-        }
-    }
-
-    pub fn map(&mut self, battle: &Battle, camera: &Camera) {
-        let Some((low, area)) = self.ui.map() else { return };
-        let [green, tan, plastic, view] = ["--green", "--tan", "--plastic", "--view"].map(|n| self.ui.color(n));
-        let over = &mut self.over;
-        let mut dot = |at: [f32; 2], half: [f32; 2], color| {
-            let part = [(at[0] / HALF_X as f32 + 1.0) * 0.5, (at[1] / HALF_Z as f32 + 1.0) * 0.5];
-            let half = [half[0] / HALF_X as f32 * 0.5 * area[0], half[1] / HALF_Z as f32 * 0.5 * area[1]];
-            let a = [0, 1].map(|i| (low[i] + part[i] * area[i] - half[i]).max(low[i]));
-            let b = [0, 1].map(|i| (low[i] + part[i] * area[i] + half[i]).min(low[i] + area[i]));
-            let size = [b[0] - a[0], b[1] - a[1]];
-            if size[0] > 0.0 && size[1] > 0.0 {
-                over.push(Quad::fill(a, size, 0.0, color));
-            }
-        };
-        let colors = [green, tan];
-        for p in battle.board.piles.iter().filter(|p| p.amount > 0) {
-            let [r, g, b, a] = plastic;
-            dot(p.at.map(|v| v as f32 / ONE as f32), [if p.scrap { 1.4 } else { 4.0 }; 2], [r, g, b, if p.scrap { a * 0.5 } else { a }]);
-        }
-        for site in battle.board.sites.iter().filter(|s| s.alive()) {
-            dot(site.at.map(|v| v as f32 / ONE as f32), site.make.plan().half.map(|v| v as f32 / ONE as f32), colors[site.army as usize & 1]);
-        }
-        for u in battle.units.iter().filter(|u| u.figure != FALLEN) {
-            dot(u.to, [1.4; 2], colors[(u.army & 1) as usize]);
-        }
-        let look = camera.now;
-        let half = [look.distance * 0.45, look.distance * 0.3];
-        for side in [-1.0, 1.0] {
-            dot([look.focus.x, look.focus.z + side * half[1]], [half[0], 0.6], view);
-            dot([look.focus.x + side * half[0], look.focus.z], [0.6, half[1]], view);
-        }
-    }
-
-    pub fn drag(&mut self, low: [f32; 2], high: [f32; 2]) {
-        let (low, high) = (low.map(f32::round), high.map(f32::round));
-        let line = (2.0 * self.ui.scale()).round();
-        self.over.push(Quad::frame(low, [high[0] - low[0], high[1] - low[1]], line, self.ui.color("--drag"), self.ui.color("--drag-edge")));
+fn ranks(text: &mut Text, size: (u32, u32), battle: &Battle, camera: &Camera, swarm: &sim::Swarm) {
+    let (w,h) = (size.0 as f32, size.1 as f32);
+    for (i, u) in battle.units.iter().enumerate() {
+        if u.figure == sim::FALLEN { continue; }
+        let rank = swarm.units[i];
+        let ant = u.army & 1 != 0;
+        let [x,z] = battle.place(i);
+        let height = if ant { 2.4 * (1u32 << rank.bug_size()) as f32 } else if battle.soldier(i) { 5.8 } else { 6.1 };
+        let Some([px,py,depth]) = camera.project(vec3(x,height,z), w/h) else { continue };
+        if px < 0. || px > 1. || py < 0. || py > 1. { continue; }
+        let small = h/depth < 10.;
+        let pixel = (text.scale - small as u8 as f32).max(1.);
+        let color = if rank.boss { 3 } else if ant { RED } else if battle.board.controls(i) { GREEN } else { PLASTIC };
+        let width = (h/depth*1.85).clamp(10.*pixel, 19.*pixel) * if rank.boss { 1.8 } else { 1. };
+        let y = (py*h - 3.*pixel).round();
+        let left = (px*w - width*0.5).round();
+        text.fill([left-1., y-1.], [width+2., pixel+2.], BLACK, 242);
+        text.fill([left, y], [width*battle.health[i] as f32/100., pixel], color, 255);
+        badges(text, rank, px*w, y, color, small);
     }
 }
 
-pub fn show(values: &mut Values, battle: &Battle, command: &Command, keys: &Keys, alive: [usize; 2]) {
-    let side = battle.side as usize;
-    let board = &battle.board;
-    values.flag("match", battle.based);
-    values.rows("counts", 2);
-    if battle.based {
-        for (i, (name, kind)) in [("plastic", "plastic"), ("army", "army")].into_iter().enumerate() {
-            values.put("counts", i, "kind", format_args!("{kind}"));
-            values.put("counts", i, "name", format_args!("{name}"));
-        }
-        values.put("counts", 0, "value", format_args!("{}", board.plastic[side]));
-        values.put("counts", 1, "value", format_args!("{}/{}", board.count[side], sim::CAP));
-    } else {
-        for (i, name) in ["green", "tan"].into_iter().enumerate() {
-            values.put("counts", i, "kind", format_args!("{name}"));
-            values.put("counts", i, "name", format_args!("{name}"));
-            values.put("counts", i, "value", format_args!("{}", alive[i]));
-        }
-    }
-
-    let site = command.site(battle).filter(|_| battle.based);
-    values.flag("site", site.is_some());
-    let (name, health, most) = site.map_or(("", 0, 1), |s| (s.make.plan().name, s.health, s.make.plan().health));
-    values.set("site.name", format_args!("{name}"));
-    values.set("site.health", format_args!("{health}"));
-    values.set("site.most", format_args!("{most}"));
-    values.set("site.part", format_args!("{}", health as i64 * 100 / most.max(1) as i64));
-    values.set("site.state", format_args!("{}", if (health as i64) * 100 > most as i64 * 35 { "" } else { "low" }));
-    say(values, battle, command);
-
-    let trains = site.and_then(|s| s.make.trains().filter(|_| s.ready()));
-    values.rows("commands", site.map_or(MENU.len(), |s| trains.is_some() as usize * (1 + (s.queue > 0) as usize)));
-    let mut count = 0;
-    let mut put = |action: &str, key: &str, name: &str, detail: std::fmt::Arguments, able: bool, on: bool| {
-        values.put("commands", count, "action", format_args!("{action}"));
-        values.put("commands", count, "key", format_args!("{key}"));
-        values.put("commands", count, "name", format_args!("{name}"));
-        values.put("commands", count, "detail", detail);
-        values.put("commands", count, "able", format_args!("{}", if able { "yes" } else { "" }));
-        values.put("commands", count, "state", format_args!("{}", if on { "on" } else { "" }));
-        count += 1;
+fn badges(text: &mut Text, rank: sim::Rank, center: f32, y: f32, color: u32, small: bool) {
+    let pixel = (text.scale - small as u8 as f32).max(1.);
+    let number = rank.level as usize + 1;
+    let digits = if number >= 4 { number.ilog10() + 1 } else { 0 };
+    let icons = rank.perks.iter().filter(|&&n| n>0).count() + digits as usize + rank.boss as usize + rank.ranged as usize;
+    let mut at = [(center - (icons as f32*7.+5.)*pixel/2.).round(), y-9.*pixel];
+    let chevrons = match rank.level {
+        0 => [0,0,4,10,17,0,0],
+        1 => [0,4,10,21,10,17,0],
+        2 => [4,10,21,10,21,10,17],
+        _ => [4,14,31,14,4,10,17],
     };
-    let plastic = board.plastic[side];
-    match site {
-        Some(site) => {
-            if let Some(kind) = trains {
-                let able = plastic >= kind.cost() && (site.queue as usize) < sim::QUEUE;
-                put("train", keys.first(Deed::Train), if kind == sim::Kind::Truck { "Truck" } else { "Soldier" }, format_args!("{} plastic", kind.cost()), able, false);
-                if site.queue > 0 {
-                    put("cancel", keys.first(Deed::Undo), "Cancel", format_args!("{} waiting", site.queue), true, false);
-                }
-            }
-        }
-        None => {
-            for (n, (make, action)) in MENU.into_iter().enumerate() {
-                let plan = make.plan();
-                put(action, keys.first(Deed::Build(n)), plan.name, format_args!("{} plastic", plan.cost), plastic >= plan.cost, command.placing() == Some(make));
-            }
-        }
+    text.badge(at, chevrons, if rank.level >= 3 { 3 } else { color }, small);
+    for d in (0..digits).rev() {
+        at[0] += 7.*pixel;
+        text.badge_number(at, number / 10usize.pow(d) % 10, small);
+    }
+    if rank.boss {
+        at[0] += 7.*pixel;
+        text.badge(at, [0,21,21,31,31,0,31], 3, small);
+    }
+    if rank.ranged {
+        at[0] += 7.*pixel;
+        text.badge(at, [4,4,14,14,31,31,14], GREEN, small);
+    }
+    for (k,&n) in rank.perks.iter().enumerate() {
+        if n == 0 { continue; }
+        at[0] += 7.*pixel;
+        text.badge(at, crate::text::PERK_ICONS[k], crate::text::PERK_COLORS[k], small);
     }
 }
 
-fn say(values: &mut Values, battle: &Battle, command: &Command) {
-    let count = battle.count();
-    if !battle.based {
-        return match count {
-            0 => values.set("message", format_args!("Click or drag to choose soldiers")),
-            1 => values.set("message", format_args!("1 soldier. Right click to send")),
-            n => values.set("message", format_args!("{n} soldiers. Right click to send")),
-        };
+pub fn show(text: &mut Text, size: (u32, u32), battle: &Battle, command: &Command, camera: &Camera) {
+    let s = text.scale;
+    // Above small selections, keep the meter close to the model. Large
+    // formations use the aggregate portrait meters to leave the board legible.
+    if let Some(swarm) = &battle.board.swarm {
+        ranks(text, size, battle, camera, swarm);
+    } else if (1..=24).contains(&battle.count()) {
+        for id in battle.picked() {
+            let n = id as usize;
+            let [x, z] = battle.place(n);
+            let y = match battle.units[n].figure & 15 {
+                _ if battle.units[n].specialist() == Some(sim::Kind::MachineGunner) => 2.7,
+                _ if battle.units[n].specialist() == Some(sim::Kind::Sniper) => 4.9,
+                _ if battle.soldier(n) => 5.9,
+                13 => 6.2,
+                _ => 4.55,
+            };
+            let Some(p) = camera.project(vec3(x, y, z), size.0 as f32 / size.1 as f32) else { continue };
+            let (span, cap) = if battle.soldier(n) { (2.1, 17.) } else { (3.4, 25.) };
+            let width = (span / p[2] * size.1 as f32).clamp(10. * s, cap * s);
+            let (left, top) = (p[0] * size.0 as f32 - width / 2., p[1] * size.1 as f32);
+            let hp = battle.health[n];
+            if battle.board.inspired.get(n) == Some(&true) {
+                text.fill([left, top - 3. * s], [width, s], PLASTIC, 255);
+            }
+            text.fill([left - 1., top - 1.], [width + 2., s + 2.], BLACK, 210);
+            text.fill([left, top], [width * hp as f32 / 100., s], if hp <= 30 { RED } else { GREEN }, 255);
+        }
     }
+    let board = &battle.board;
+    for (n, site) in board.sites.iter().enumerate().filter(|(_, s)| s.alive()) {
+        let plan = site.make.plan();
+        let picked = command.picked_site() == Some(n as u16);
+        let building = site.built < plan.ticks;
+        let wall = site.make == Make::Wall;
+        if wall && !picked && site.built == 0 && site.health == plan.health / 10 {
+            continue;
+        }
+        let ranked = board.swarm.is_some() && site.ranks_up() && site.ready();
+        if !picked && !building && !ranked && site.upgrade.is_none() && site.health >= site.max_health() && site.queue == 0 {
+            continue;
+        }
+        let at = site.at.map(|v| v as f32 / ONE as f32);
+        let Some(p) = camera.project(vec3(at[0], crate::scene::TALL[site.make as usize] + 0.5, at[1]), size.0 as f32 / size.1 as f32) else { continue };
+        let wide = if wall {
+            (3.0 / p[2] * size.1 as f32).clamp(5.0 * s, 22.0 * s)
+        } else {
+            (9.0 / p[2] * size.1 as f32).clamp(20.0 * s, 70.0 * s)
+        };
+        let low = [p[0] * size.0 as f32 - wide * 0.5, p[1] * size.1 as f32 - 6.0 * s];
+        let mut bar = |row: f32, part: f32, color| {
+            let y = low[1] - row * 5.0 * s;
+            text.fill([low[0] - s, y - s], [wide + 2.0 * s, 5.0 * s], BLACK, 150);
+            text.fill([low[0], y], [wide * part.clamp(0.0, 1.0), 3.0 * s], color, 255);
+        };
+        let health = site.health as f32 / site.max_health() as f32;
+        bar(0.0, health, if health > 0.35 { GREEN } else { RED });
+        if building {
+            bar(1.0, site.built as f32 / plan.ticks as f32, WHITE);
+        } else if site.upgrade.is_some() {
+            bar(1.0, 1. - site.upgrade_left as f32 / sim::Site::REFIT as f32, PLASTIC);
+        } else if let Some(kind) = site.production().first().filter(|_| site.army == battle.side) {
+            bar(1.0, site.progress as f32 / kind.ticks() as f32, PLASTIC);
+        }
+        if ranked {
+            let y = low[1] - if site.upgrade.is_some() { 5.*s } else { 0. };
+            let color = if board.controls_site(n) { GREEN } else { PLASTIC };
+            badges(text, site.rank, low[0]+wide*0.5, y, color, size.1 as f32/p[2] < 10.);
+        }
+    }
+
+}
+
+pub fn building_tip(battle: &Battle, command: &Command) -> Option<String> {
     if let Some(make) = command.placing() {
-        return values.set("message", format_args!("Click near your base to build a {}. Esc to stop", make.plan().name));
+        if make == Make::Wall { return Some(command.wall_hint()); }
+        if battle.board.first_hq(battle.side) {
+            return Some("Free HQ   /   Click clear ground anywhere   /   Esc to cancel".into());
+        }
+        if let Some(hint) = defense_hint(make) {
+            return Some(format!("{}   /   {hint}", make.plan().name));
+        }
+        return Some(format!("{}   /   Place near your base   /   Esc to cancel", make.plan().name));
     }
-    if let Some(site) = command.site(battle) {
-        let more = match site.make {
-            _ if !site.ready() => "Being built",
-            Make::Quarters => "Right click some plastic to send new trucks there",
-            Make::Barracks => "Right click the table to choose where soldiers gather",
-            Make::Depot => "Trucks bring plastic here",
-            Make::Tower => "Shoots at enemies nearby",
-        };
-        return values.set("message", format_args!("{more}"));
-    }
-    match count {
-        0 => values.set("message", format_args!("Click a building, or drag to choose soldiers")),
-        n => values.set("message", format_args!("{n} chosen. Right click to send, or to attack")),
-    }
+    let site = command.site(battle)?;
+    let hint = match site.make {
+        _ if !site.ready() && battle.board.project[battle.side as usize] != command.picked_site() => "Press B and right-click here to resume",
+        _ if !site.ready() => "Under construction",
+        Make::Quarters => "T to train a truck   /   Right-click plastic to set a route",
+        Make::Barracks => {
+            if let Some(kind) = site.production().first() {
+                let progress = if battle.board.count[battle.side as usize] >= sim::CAP { "Army full".into() }
+                    else { format!("{}%", 100 * site.progress / kind.ticks()) };
+                return Some(format!("{}   /   {progress}   /   {} queued   /   G cancels last", kind.name(), site.queue));
+            }
+            "Barracks   /   Shift for five   /   Right-click to rally"
+        }
+        Make::VehicleDepot => {
+            if let Some(kind) = site.production().first() {
+                if battle.board.count[battle.side as usize] >= sim::CAP {
+                    return Some(format!("{}   /   Army full   /   G cancels last", kind.name()));
+                }
+                return Some(format!("{}   /   {}%   /   {} queued   /   G cancels last", kind.name(), site.progress * 100 / kind.ticks(), site.queue));
+            }
+            "Vehicle Depot   /   Right-click to set a rally point"
+        }
+        Make::Wall => "Wall section   /   Blocks movement and direct fire",
+        Make::Depot => "Trucks deliver plastic here",
+        make @ (Make::Pillbox | Make::Barricade | Make::Spikes | Make::Glue | Make::Mine | Make::HeavyMine) => defense_hint(make).unwrap(),
+        Make::Tower if site.upgrade.is_some() => return Some(format!("Refitting tower   /   Offline for {}s", site.upgrade_left.div_ceil(sim::TICKS_PER_SECOND))),
+        Make::Tower => match site.weapon {
+            None => "Tower   /   Choose a weapon upgrade",
+            Some(sim::TowerWeapon::Flamethrower) => "Flamethrower   /   Burns groups in a cone",
+            Some(sim::TowerWeapon::MachineGun) => "Machine gun   /   Rapid single-target fire",
+            Some(sim::TowerWeapon::Sniper) => "Sniper   /   Slow, precise shots",
+        },
+    };
+    Some(format!("{} HP   /   {hint}", site.health))
 }

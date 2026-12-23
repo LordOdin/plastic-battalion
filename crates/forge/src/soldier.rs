@@ -1,3 +1,5 @@
+pub mod specialist;
+mod poses;
 use crate::mesher::{Model, Paint};
 use crate::sdf::*;
 use kit::math::{Vec3, vec3};
@@ -101,7 +103,7 @@ impl Soldier {
 
         let limb = |l: &Leg| {
             let d = smin(cone(p, l.hip, l.knee, 0.33, 0.225), cone(p, l.knee, l.ankle, 0.225, 0.2), 0.06);
-            let cuff = vec3(l.ankle.x + 0.01, 0.86, l.ankle.z + if l.ankle.z > 0.0 { 0.0 } else { 0.05 });
+            let cuff = vec3(l.ankle.x + 0.01, l.ankle.y + 0.12, l.ankle.z + if l.ankle.z > 0.0 { 0.0 } else { 0.05 });
             smin(d, ellipsoid(p, cuff, vec3(0.235, 0.12, 0.235)), 0.05)
         };
         let legs = smin(limb(&self.left_leg), limb(&self.right_leg), 0.05);
@@ -230,16 +232,24 @@ impl Soldier {
     }
 }
 
-impl Model for Soldier {
-    fn distance(&self, p: Vec3) -> f32 {
+impl Soldier {
+    fn dressed(&self, p: Vec3) -> f32 {
         let boots = self
             .boot(p, self.left_leg.heel, self.left_leg.toe)
             .min(self.boot(p, self.right_leg.heel, self.right_leg.toe));
         let mut d = smin(self.cloth(p), boots, 0.025);
         d = smin(d, self.gear(p), 0.022);
-        d = smin(d, self.head(p), 0.03);
-        d = smin(d, self.hands(p), 0.025);
-        d = smin(d, self.weapon(p), 0.022);
+        smin(d, self.head(p), 0.03)
+    }
+
+    fn body(&self, p: Vec3) -> f32 {
+        smin(self.dressed(p), self.hands(p), 0.025)
+    }
+}
+
+impl Model for Soldier {
+    fn distance(&self, p: Vec3) -> f32 {
+        let d = smin(self.body(p), self.weapon(p), 0.022);
         smin(d, self.base(p), 0.05)
     }
 

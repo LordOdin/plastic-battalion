@@ -1,4 +1,4 @@
-#include "common.slang"
+#include "lens.slang"
 
 float3 film(float3 c)
 {
@@ -14,7 +14,15 @@ float4 fragment_main(float4 p : SV_Position) : SV_Target
 {
     Globals* g = push.globals;
     float2 uv = p.xy / g.resolution;
-    float3 c = textures[HDR].SampleLevel(point_clamp, uv, 0).rgb;
+    float3 sharp = textures[HDR].SampleLevel(point_clamp, uv, 0).rgb;
+    float depth = textures[DEPTH].SampleLevel(point_clamp, uv, 0).r;
+    float3 c = sharp;
+    if (g.aperture > 0.0)
+    {
+        float4 soft = textures[LENS].SampleLevel(linear_clamp, uv, 0);
+        float blur = max(abs(blur_of(depth)), soft.a);
+        c = lerp(sharp, soft.rgb, smoothstep(0.35, 1.6, blur));
+    }
     c = lerp(c, textures[BLOOM].SampleLevel(linear_clamp, uv, 0).rgb, 0.055);
     float2 off = (uv - 0.5) * float2(g.resolution.x / g.resolution.y, 1.0);
     c *= 1.0 - dot(off, off) * 0.28;

@@ -13,15 +13,15 @@ pub const START: Pose = Pose { focus: vec3(-4.0, 1.0, 4.0), distance: 62.0, yaw:
 pub const FOV: f32 = 0.56;
 
 pub struct Camera {
+    pub map_size: sim::MapSize,
     goal: Pose,
     pub home: Pose,
     pub now: Pose,
-    nearest: f32,
 }
 
 impl Camera {
     pub fn new(pose: Pose) -> Camera {
-        Camera { goal: pose, home: START, now: pose, nearest: pose.distance.clamp(1.5, 7.0) }
+        Camera { map_size: sim::MapSize::Standard, goal: pose, home: START, now: pose }
     }
 
     pub fn jump(&mut self, pose: Pose) {
@@ -51,7 +51,9 @@ impl Camera {
             return None;
         }
         let hit = eye + ray * ((eye.y - height) / -ray.y);
-        (hit.x.abs() < 170.0 && hit.z.abs() < 110.0).then_some([hit.x.clamp(-148.0, 148.0), hit.z.clamp(-88.0, 88.0)])
+        let (x, z) = (self.map_size.x() as f32, self.map_size.z() as f32);
+        (hit.x.abs() < x + 20.0 && hit.z.abs() < z + 20.0)
+            .then_some([hit.x.clamp(2.0 - x, x - 2.0), hit.z.clamp(2.0 - z, z - 2.0)])
     }
 
     pub fn project(&self, p: Vec3, aspect: f32) -> Option<[f32; 3]> {
@@ -74,7 +76,7 @@ impl Camera {
         }
         let zoom = (-input.wheel * 0.14).exp();
         let old = g.distance;
-        g.distance = (g.distance * zoom).clamp(self.nearest, 240.0);
+        g.distance = (g.distance * zoom).clamp(7.0, 240.0 * self.map_size.scale() as f32);
         if g.distance != old && input.wheel != 0.0 {
             let far = ((g.distance / old).ln() * 0.16).clamp(-0.2, 0.2);
             g.pitch += far;
@@ -84,8 +86,9 @@ impl Camera {
         let speed = g.distance * dt * if input.fast { 1.8 } else { 0.8 };
         let (s, c) = g.yaw.sin_cos();
         g.focus += vec3(c, 0.0, -s) * (input.pan[0] * speed) + vec3(-s, 0.0, -c) * (input.pan[1] * speed);
-        g.focus.x = g.focus.x.clamp(-150.0, 150.0);
-        g.focus.z = g.focus.z.clamp(-90.0, 90.0);
+        let (x, z) = (self.map_size.x() as f32, self.map_size.z() as f32);
+        g.focus.x = g.focus.x.clamp(-x, x);
+        g.focus.z = g.focus.z.clamp(-z, z);
         let t = 1.0 - (-dt * 11.0).exp();
         self.now.focus = self.now.focus.lerp(g.focus, t);
         self.now.distance += (g.distance - self.now.distance) * t;

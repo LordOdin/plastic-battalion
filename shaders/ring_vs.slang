@@ -27,6 +27,8 @@ RingVarying vertex_main(uint id : SV_VulkanVertexID, uint index : SV_VulkanInsta
     {
         Instance i = push.instances[g.prop_count + index];
         centre = i.position.xz;
+        // Negative width selects the thin gold unit ring in the fragment pass.
+        o.shape = float2((i.kind & 4) != 0 ? -0.032 : -0.046, 0.74);
         radius = (i.kind & 3) == 2 ? ((i.kind & 4) != 0 ? 3.6 : 1.75) : 0.0;
     }
     o.at = at * 1.15;

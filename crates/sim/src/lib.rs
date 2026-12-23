@@ -1,14 +1,43 @@
 mod base;
+mod ranks;
+pub use ranks::{Rank, Perk};
 mod field;
+mod artillery;
+mod defenses;
+mod infantry;
+pub use infantry::{FIELD_MEDIC_HEAL, FIELD_MEDIC_RANGE, SERGEANT_RANGE, GRENADE_RADIUS};
+pub use artillery::BLAST_RADIUS;
 
-pub use base::{Board, CAP, Kind, LOAD, Make, Pile, QUEUE, SITE, Site, fits, walk};
+pub use base::{Arena, Swarm, Board, CAP, Kind, LOAD, MERGE, SCRAP, Make, Pile, QUEUE, SITE, Site, TowerWeapon, fits, walk, wall_plan, WallPlan};
 use base::Base;
+pub use base::blocks;
 use field::{Field, Ground};
 
 pub const ONE: i32 = 1024;
 pub const TICKS_PER_SECOND: u32 = 20;
 pub const HALF_X: i32 = 150;
 pub const HALF_Z: i32 = 90;
+/// Playable extents in centimeters. One navigation cell always spans 2 cm.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MapSize {
+    #[default]
+    Standard,
+    Double,
+}
+
+impl MapSize {
+    pub fn scale(self) -> i32 {
+        match self { Self::Standard => 1, Self::Double => 2 }
+    }
+    pub fn x(self) -> i32 { HALF_X * self.scale() }
+    pub fn z(self) -> i32 { HALF_Z * self.scale() }
+    pub fn cells(self) -> usize { (self.x() * self.z()) as usize }
+    fn camps_x(self) -> i32 { 2 * self.x() / 10 + 1 }
+    fn camps_z(self) -> i32 { 2 * self.z() / 10 + 1 }
+    fn bins_x(self) -> i32 { 2 * self.x() / 3 + 1 }
+    fn bins_z(self) -> i32 { 2 * self.z() / 3 + 1 }
+}
+
 pub const MAX_UNITS: usize = 16384;
 pub const SPACING: i32 = 2662;
 
@@ -20,25 +49,26 @@ const DRIVE: i32 = 640;
 const BERTH: i32 = 4300;
 const SQUAD: usize = 48;
 const FILE: usize = 8;
-const SLOT: i32 = 2870;
+pub const SLOT: i32 = 2870;
+pub const ARMOR_SLOT: i32 = 7 * ONE;
 const NEAR: i64 = (12 * ONE) as i64;
 const ALONE: u16 = u16::MAX;
 const CAMP: i32 = 10 * ONE;
-const CAMPS_X: i32 = 2 * HALF_X / 10 + 1;
-const CAMPS_Z: i32 = 2 * HALF_Z / 10 + 1;
 const HEALTH: i32 = 100;
-const RANGE: i64 = (32 * ONE) as i64;
+pub const MEDIC_RANGE: i32 = 16 * ONE;
+pub const MEDIC_HEAL: i32 = 25;
+const RIFLE_RANGE_CM: i32 = 32;
 const KICK: u8 = 7;
 
 pub const BULLET: i32 = 13 * ONE;
+pub const SPIT: i32 = 3 * ONE;
+pub const SHELL_SPEED: i32 = 4 * ONE;
 pub const FALLEN: u8 = 15;
 const WAYPOINTS: usize = 24;
 const ROOM: i32 = 9 * ONE;
 const APART: i64 = (25 * ONE) as i64;
 const TOUCH: i64 = 500;
 const BIN: i32 = 3 * ONE;
-const BINS_X: i32 = 2 * HALF_X / 3 + 1;
-const BINS_Z: i32 = 2 * HALF_Z / 3 + 1;
 
 #[derive(Clone, Copy)]
 pub enum Obstacle {
@@ -64,16 +94,22 @@ impl Obstacle {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum Act {
     March { x: i32, z: i32 },
+    Formation { slots: Vec<[i32; 2]> },
     Hunt { x: i32, z: i32 },
     Halt,
+    Wall { start: [i32; 2], end: [i32; 2] },
     Build { make: u8, x: i32, z: i32 },
     Train { site: u16 },
+    TrainVehicle { site: u16, kind: Kind },
+    TrainInfantry { site: u16, kind: Kind },
     Cancel { site: u16 },
     Rally { site: u16, x: i32, z: i32 },
     Gather { pile: u16 },
+    Work { site: u16 },
+    Upgrade { site: u16, weapon: TowerWeapon },
 }
 
 #[derive(Clone)]
@@ -85,10 +121,13 @@ pub struct Order {
 
 #[derive(Clone, Copy)]
 pub enum Event {
+    Heal { from: u16, to: u16 },
+    Launch { from: u16, point: [i32; 2], ticks: u32 },
+    Blast { at: [i32; 2], from: u16, radius: i32 },
     Shot { from: u16, to: u16, hit: bool },
-    Fall { unit: u16, by: u16, truck: bool },
+    Fall { unit: u16, by: u16, kind: Kind, blast: Option<[i32; 2]> },
     Crash { site: u16, by: u16 },
-    Swept { x: i32, z: i32, worth: i32 },
+    Swept { x: i32, z: i32, worth: i32, by: u16 },
 }
 
 #[derive(Clone, Copy)]
@@ -160,10 +199,12 @@ pub struct World {
     target: Vec<u16>,
     reload: Vec<u8>,
     kick: Vec<u8>,
+    glued: Vec<u8>,
     kind: Vec<Kind>,
     based: bool,
     base: Base,
     hits: Vec<Hit>,
+    shells: Vec<artillery::Shell>,
     events: Vec<Event>,
     camp_start: [Vec<u32>; 2],
     camp_units: [Vec<u16>; 2],
@@ -181,18 +222,22 @@ fn unit(x: i64, z: i64) -> [i32; 2] {
     if l == 0 { [0, 0] } else { [(x * ONE as i64 / l) as i32, (z * ONE as i64 / l) as i32] }
 }
 
-fn bin(p: [i32; 2]) -> (i32, i32) {
-    (((p[0] + HALF_X * ONE) / BIN).clamp(0, BINS_X - 1), ((p[1] + HALF_Z * ONE) / BIN).clamp(0, BINS_Z - 1))
+fn bin(size: MapSize, p: [i32; 2]) -> (i32, i32) {
+    (((p[0] + size.x() * ONE) / BIN).clamp(0, size.bins_x() - 1), ((p[1] + size.z() * ONE) / BIN).clamp(0, size.bins_z() - 1))
 }
 
 impl World {
     pub fn new(count: usize, obstacles: &[Obstacle], seed: u64, rules: Rules) -> World {
+        Self::new_sized(count, obstacles, seed, rules, MapSize::Standard)
+    }
+
+    pub fn new_sized(count: usize, obstacles: &[Obstacle], seed: u64, rules: Rules, size: MapSize) -> World {
         let count = count.min(MAX_UNITS);
         let mut world = World {
             tick: 0,
             random: seed | 1,
             obstacles: obstacles.to_vec(),
-            ground: Ground::new(obstacles),
+            ground: Ground::new(obstacles, size),
             fields: Vec::new(),
             users: vec![0; WAYPOINTS],
             squads: Vec::new(),
@@ -220,29 +265,32 @@ impl World {
             target: vec![ALONE; count],
             reload: (0..count).map(|i| (i * 13 % 30) as u8).collect(),
             kick: vec![0; count],
+            glued: vec![0; count],
             kind: vec![Kind::Soldier; count],
             based: false,
             base: Base::default(),
             hits: Vec::new(),
+            shells: Vec::new(),
             events: Vec::new(),
-            camp_start: std::array::from_fn(|_| vec![0; (CAMPS_X * CAMPS_Z + 1) as usize]),
+            camp_start: std::array::from_fn(|_| vec![0; (size.camps_x() * size.camps_z() + 1) as usize]),
             camp_units: std::array::from_fn(|_| vec![0; count]),
-            bins: vec![0; (BINS_X * BINS_Z + 1) as usize],
+            bins: vec![0; (size.bins_x() * size.bins_z() + 1) as usize],
             sorted: vec![0; count],
             packed: vec![[0; 2]; count],
         };
+        world.base.board.size = size;
         for i in 0..WAYPOINTS {
             let (column, row) = (i as i32 % 8, i as i32 / 8);
-            let goal = world.open_spot([(column * 2 - 7) * 17 * ONE, (row - 1) * 56 * ONE], ROOM);
+            let goal = world.open_spot([(column * 2 - 7) * 17 * ONE * size.scale(), (row - 1) * 56 * ONE * size.scale()], ROOM);
             world.fields.push(Field::new(&world.ground, goal));
         }
         let mut waiting = [count - count / 2, count / 2];
         let squads = waiting[0].div_ceil(SQUAD) * 2;
         let ranks = (SQUAD / FILE) as i32;
         let (wide, deep) = (FILE as i32 * SLOT + SLOT, ranks * SLOT + SLOT / 2);
-        let rows = ((2 * (HALF_Z - 6) * ONE) / wide).max(1);
+        let rows = ((2 * (size.z() - 6) * ONE) / wide).max(1);
         let columns = squads.div_ceil(2).div_ceil(rows as usize) as i32;
-        let edge = (HALF_X - 14) * ONE;
+        let edge = (size.x() - 14) * ONE;
         let front = (edge - (columns - 1) * deep).min(24 * ONE);
         let mut placed = 0;
         for s in 0..squads {
@@ -288,9 +336,21 @@ impl World {
     }
 
     pub fn with_bases(obstacles: &[Obstacle], piles: &[[i32; 2]], home: [i32; 2], seed: u64, ai: [bool; 2]) -> World {
-        let mut world = World::new(0, obstacles, seed, Rules { roam: [false; 2], fight: true });
+        Self::with_layout(obstacles, piles, [home, home.map(|v| -v)], &[], seed, ai, MapSize::Standard)
+    }
+
+    pub fn with_layout(obstacles: &[Obstacle], piles: &[[i32; 2]], homes: [[i32; 2]; 2], danger: &[u8], seed: u64, ai: [bool; 2], size: MapSize) -> World {
+        let mut world = World::new_sized(0, obstacles, seed, Rules { roam: [false; 2], fight: true }, size);
         world.based = true;
-        world.found(piles, home, ai);
+        if danger.len() == size.cells() && danger.iter().any(|&v| v != 0) {
+            world.ground.danger = danger.to_vec();
+        }
+        world.found(piles, homes, ai);
+        if !world.ground.danger.is_empty() {
+            for field in &mut world.fields {
+                *field = Field::new(&world.ground, field.goal);
+            }
+        }
         world
     }
 
@@ -308,6 +368,16 @@ impl World {
 
     pub fn alive(&self, i: usize) -> bool {
         self.alive[i]
+    }
+
+    /// Health in unit index order, kept separate from the packed GPU unit buffer.
+    /// Round up so even a unit on its last hit point shows a nonempty meter.
+    pub fn health_percent(&self, out: &mut Vec<u8>) {
+        out.clear();
+        out.extend(self.health.iter().enumerate().map(|(i, &hp)| {
+            let max = self.max_hp(i) as i64;
+            (((hp as i64).clamp(0, max) * 100 + max - 1) / max) as u8
+        }));
     }
 
     pub fn events(&self) -> &[Event] {
@@ -336,15 +406,17 @@ impl World {
     }
 
     fn free(&self, p: [i32; 2], margin: i32) -> bool {
-        p[0].abs() <= HALF_X * ONE - EDGE
-            && p[1].abs() <= HALF_Z * ONE - EDGE
+        let size = self.ground.size;
+        p[0].unsigned_abs() <= (size.x() * ONE - EDGE) as u32
+            && p[1].unsigned_abs() <= (size.z() * ONE - EDGE) as u32
             && !self.obstacles.iter().any(|o| o.covers(p[0], p[1], margin))
     }
 
     fn open_spot(&self, p: [i32; 2], margin: i32) -> [i32; 2] {
+        let size = self.ground.size;
         let p = [
-            p[0].clamp(-HALF_X * ONE + EDGE + margin, HALF_X * ONE - EDGE - margin),
-            p[1].clamp(-HALF_Z * ONE + EDGE + margin, HALF_Z * ONE - EDGE - margin),
+            p[0].clamp(-size.x() * ONE + EDGE + margin, size.x() * ONE - EDGE - margin),
+            p[1].clamp(-size.z() * ONE + EDGE + margin, size.z() * ONE - EDGE - margin),
         ];
         for ring in 0..60 {
             let r = ring * ONE;
@@ -390,13 +462,27 @@ impl World {
         let mut units = order.units.clone();
         units.sort_unstable();
         units.dedup();
-        units.retain(|&u| self.army_of.get(u as usize) == Some(&order.army) && self.alive[u as usize]);
-        self.decree(order.army, order.act, &units);
+        let army = if self.base.board.swarm.is_some() { 0 } else { order.army };
+        units.retain(|&u| self.army_of.get(u as usize) == Some(&army) && self.alive[u as usize] && self.base.board.controls(u as usize));
+        if let Act::Formation { ref slots } = order.act && slots.len() != order.units.len() {
+            return;
+        }
+        self.decree(army, order.act.clone(), &units);
         if units.is_empty() {
             return;
         }
         match order.act {
             Act::March { x, z } => self.march(units, [x, z], false),
+            Act::Formation { ref slots } => {
+                let mut targets = slots[..units.len()].to_vec();
+                for p in &mut targets {
+                    // Validate remote coordinates and account for newly placed buildings.
+                    if !self.free(*p, ONE) {
+                        *p = self.open_spot(*p, 0);
+                    }
+                }
+                self.form(&mut units, &mut targets, 0);
+            }
             Act::Hunt { x, z } => self.march(units, [x, z], true),
             Act::Halt => {
                 for u in units {
@@ -414,14 +500,15 @@ impl World {
         }
     }
 
-    fn places(&self, goal: [i32; 2], facing: [i32; 2], count: usize) -> Vec<(i32, i32, [i32; 2])> {
+    fn places(&self, goal: [i32; 2], facing: [i32; 2], count: usize, spacing: i32) -> Vec<(i32, i32, [i32; 2])> {
+        let size = self.ground.size;
         let spot = |row: i32, file: i32| {
-            let (ahead, across) = (row as i64 * SLOT as i64, file as i64 * SLOT as i64 / 2);
+            let (ahead, across) = (row as i64 * spacing as i64, file as i64 * spacing as i64 / 2);
             let (fx, fz, one) = (facing[0] as i64, facing[1] as i64, ONE as i64);
             [goal[0] + ((fx * ahead - fz * across) / one) as i32, goal[1] + ((fz * ahead + fx * across) / one) as i32]
         };
         let mut wide = (count as u64 * 2).isqrt().max(1) as i32;
-        let reach = 2 * HALF_X * ONE / SLOT;
+        let reach = 2 * size.x() * ONE / spacing;
         let mut found = Vec::with_capacity(count);
         for strict in [true, true, true, false] {
             found.clear();
@@ -461,10 +548,9 @@ impl World {
         }
     }
 
-    fn march(&mut self, mut units: Vec<u16>, to: [i32; 2], bold: bool) {
-        let goal = self.open_spot(to, 0);
+    fn heading(&self, units: &[u16], goal: [i32; 2]) -> [i32; 2] {
         let mut sum = [0i64; 2];
-        for &u in &units {
+        for &u in units {
             let p = self.position[u as usize];
             sum = [sum[0] + p[0] as i64, sum[1] + p[1] as i64];
         }
@@ -474,7 +560,45 @@ impl World {
         if length(dx, dz) < 4 * ONE as i64 {
             facing = self.front[units[0] as usize];
         }
-        let mut places = self.places(goal, facing, units.len());
+        facing
+    }
+
+    // Split both sets along the longest axis to keep nearby units together.
+    // Broad formations share at most eight navigation fields, even for large armies.
+    fn form(&mut self, units: &mut [u16], slots: &mut [[i32; 2]], depth: usize) {
+        let mut low = slots[0];
+        let mut high = slots[0];
+        for p in slots.iter() {
+            for k in 0..2 {
+                low[k] = low[k].min(p[k]);
+                high[k] = high[k].max(p[k]);
+            }
+        }
+        let axis = usize::from(high[1] - low[1] > high[0] - low[0]);
+        slots.sort_unstable_by_key(|p| (p[axis], p[1 - axis]));
+        units.sort_unstable_by_key(|&u| {
+            let p = self.position[u as usize];
+            (p[axis], p[1 - axis], u)
+        });
+        if depth < 3 && high[axis] - low[axis] > 24 * ONE {
+            let mid = units.len() / 2;
+            self.form(&mut units[..mid], &mut slots[..mid], depth + 1);
+            self.form(&mut units[mid..], &mut slots[mid..], depth + 1);
+            return;
+        }
+        let goal = slots[slots.len() / 2];
+        let route = self.chart(goal);
+        let facing = self.heading(units, goal);
+        for (&u, &p) in units.iter().zip(slots.iter()) {
+            self.dispatch(u as usize, route, p, facing, false);
+        }
+    }
+
+    fn march(&mut self, mut units: Vec<u16>, to: [i32; 2], bold: bool) {
+        let goal = self.open_spot(to, 0);
+        let facing = self.heading(&units, goal);
+        let armored = units.iter().all(|&u| Kind::ARMOR.contains(&self.kind[u as usize]));
+        let mut places = self.places(goal, facing, units.len(), if armored { ARMOR_SLOT } else { SLOT });
         places.sort_unstable_by_key(|p| (-p.0, p.1));
         let route = self.chart(goal);
         let (fx, fz) = (facing[0] as i64, facing[1] as i64);
@@ -488,16 +612,19 @@ impl World {
             from += row.len();
         }
         for (&u, place) in units.iter().zip(&places) {
-            let i = u as usize;
-            self.release(i);
-            self.users[route] += 1;
-            self.route[i] = route as u16;
-            self.aim[i] = place.2;
-            self.settle[i] = 0;
-            self.bold[i] = bold;
-            self.front[i] = facing;
-            self.blind[i] = 0;
+            self.dispatch(u as usize, route, place.2, facing, bold);
         }
+    }
+
+    fn dispatch(&mut self, i: usize, route: usize, aim: [i32; 2], facing: [i32; 2], bold: bool) {
+        self.release(i);
+        self.users[route] += 1;
+        self.route[i] = route as u16;
+        self.aim[i] = aim;
+        self.settle[i] = 0;
+        self.bold[i] = bold;
+        self.front[i] = facing;
+        self.blind[i] = 0;
     }
 
     fn hurt(&mut self) {
@@ -516,21 +643,34 @@ impl World {
             if !self.alive[i] {
                 continue;
             }
-            self.health[i] -= hit.harm;
+            let harm = if self.base.board.swarm.is_some() { self.rank_hit(i, hit.from, hit.harm) } else { hit.harm };
+            self.health[i] -= harm;
             self.kick[i] = KICK;
             if self.health[i] <= 0 {
                 self.alive[i] = false;
+                if self.base.board.swarm.is_some() && self.army_of[i] == 1 { self.award_kill(i, hit.from); }
                 self.release(i);
                 self.squad_of[i] = ALONE;
                 self.gait[i] = [0; 2];
-                self.events.push(Event::Fall { unit: hit.to, by: hit.from, truck: self.kind[i] == Kind::Truck });
+                // Shells land just before hurt. Keep their origin for the debris impulse.
+                let blast = if hit.from & SITE != 0 {
+                    let site = &self.base.board.sites[(hit.from & !SITE) as usize];
+                    matches!(site.make, Make::Mine | Make::HeavyMine).then_some(site.at)
+                } else if matches!(self.kind[hit.from as usize], Kind::Artillery | Kind::Grenadier | Kind::Mortar) {
+                    self.events.iter().find_map(|e| match *e {
+                        Event::Blast { at, from, .. } if from == hit.from => Some(at),
+                        _ => None,
+                    })
+                } else { None };
+                self.events.push(Event::Fall { unit: hit.to, by: hit.from, kind: self.kind[i], blast });
                 self.lost(i);
             }
         }
     }
 
     fn encamp(&mut self) {
-        let camp = |p: [i32; 2]| (((p[0] + HALF_X * ONE) / CAMP).clamp(0, CAMPS_X - 1) + ((p[1] + HALF_Z * ONE) / CAMP).clamp(0, CAMPS_Z - 1) * CAMPS_X) as usize;
+        let size = self.ground.size;
+        let camp = |p: [i32; 2]| (((p[0] + size.x() * ONE) / CAMP).clamp(0, size.camps_x() - 1) + ((p[1] + size.z() * ONE) / CAMP).clamp(0, size.camps_z() - 1) * size.camps_x()) as usize;
         for army in 0..2 {
             let start = &mut self.camp_start[army];
             start.fill(0);
@@ -551,21 +691,24 @@ impl World {
         }
     }
 
-    fn spot(&self, i: usize) -> u16 {
+    fn spot(&self, i: usize, range: i64, indirect: bool) -> u16 {
+        let size = self.ground.size;
         let here = self.position[i];
         let foe = 1 - self.army_of[i] as usize;
-        let (cx, cz) = ((here[0] + HALF_X * ONE) / CAMP, (here[1] + HALF_Z * ONE) / CAMP);
+        let (cx, cz) = ((here[0] + size.x() * ONE) / CAMP, (here[1] + size.z() * ONE) / CAMP);
         let mut best = ALONE;
         let mut least = i64::MAX;
-        for z in (cz - 4).max(0)..=(cz + 4).min(CAMPS_Z - 1) {
-            let from = self.camp_start[foe][((cx - 4).max(0) + z * CAMPS_X) as usize] as usize;
-            let to = self.camp_start[foe][((cx + 4).min(CAMPS_X - 1) + z * CAMPS_X + 1) as usize] as usize;
+        let reach = ((range + CAMP as i64 - 1) / CAMP as i64) as i32;
+        for z in (cz - reach).max(0)..=(cz + reach).min(size.camps_z() - 1) {
+            let from = self.camp_start[foe][((cx - reach).max(0) + z * size.camps_x()) as usize] as usize;
+            let to = self.camp_start[foe][((cx + reach).min(size.camps_x() - 1) + z * size.camps_x() + 1) as usize] as usize;
             for &u in &self.camp_units[foe][from..to] {
                 let p = self.position[u as usize];
                 let (dx, dz) = ((p[0] - here[0]) as i64, (p[1] - here[1]) as i64);
                 let square = dx * dx + dz * dz;
-                let score = square + (((i as i64 * 31) ^ (u as i64 * 17)) & 63) * (1 << 20);
-                if square < RANGE * RANGE && score < least && self.ground.sees(here, p) {
+                let priority = if self.kind[i] == Kind::Rpg && self.kind[u as usize].infantry() { range * range } else { 0 };
+                let score = priority + square + (((i as i64 * 31) ^ (u as i64 * 17)) & 63) * (1 << 20);
+                if square < range * range && score < least && (indirect || self.ground.sees(here, p)) {
                     least = score;
                     best = u;
                 }
@@ -574,27 +717,64 @@ impl World {
         best
     }
 
+    fn fire_vehicle(&mut self, i: usize, target: u16, point: [i32; 2], away: i64) {
+        let (reload, damage, accuracy) = match self.kind[i] {
+            Kind::HalfTrack => (5, 22, 75),
+            Kind::Tank => (38, 175, 88),
+            Kind::Artillery => (76, 210, 100),
+            _ => unreachable!(),
+        };
+        self.reload[i] = reload;
+        self.kick[i] = if self.kind[i] == Kind::HalfTrack { 2 } else { 4 };
+        let hit = target & SITE != 0 || self.chance(100) < accuracy;
+        let from = i as u16;
+        if self.kind[i] == Kind::Artillery {
+            self.launch(from, point, away, damage);
+        } else {
+            self.events.push(Event::Shot { from, to: target, hit });
+            if hit {
+                self.hits.push(Hit { due: self.tick + 1 + (away / BULLET as i64) as u64, to: target, from, harm: damage });
+            }
+        }
+    }
+
     fn shoot(&mut self) {
         self.encamp();
+        self.inspire();
+        let walls = self.base.board.sites.iter().any(|s| matches!(s.make, Make::Wall | Make::Barricade) && s.alive());
         for i in 0..self.position.len() {
             self.kick[i] = self.kick[i].saturating_sub(1);
-            self.reload[i] = self.reload[i].saturating_sub(1);
-            if !self.alive[i] || self.kind[i] == Kind::Truck {
-                continue;
-            }
+            let bonus = self.tick.is_multiple_of(4) && self.base.board.inspired.get(i) == Some(&true);
+            self.reload[i] = self.reload[i].saturating_sub(1 + bonus as u8);
+            if !self.alive[i] { continue; }
+            let kind = self.kind[i];
+            let ant = self.army_of[i] == 1 && self.base.board.swarm.is_some();
+            let rank = self.rank(i);
+            let range = match kind {
+                _ if ant && rank.ranged => (24 * ONE) as i64,
+                // Keep bites near the mandibles, within the local trail width.
+                _ if ant => ((1 + (2 << rank.bug_size())) * ONE) as i64,
+                k if k.infantry() => (k.infantry_range() * ONE) as i64,
+                Kind::HalfTrack => 36 * ONE as i64,
+                Kind::Tank => 48 * ONE as i64,
+                Kind::Artillery => 80 * ONE as i64,
+                _ => continue,
+            };
+            let range = if ant { range } else { rank.range(range as i32) as i64 };
+            let indirect = matches!(kind, Kind::Artillery | Kind::Grenadier | Kind::Mortar);
             let turn = self.tick + i as u64;
             let mut target = self.target[i];
             if target != ALONE {
                 let a = self.position[i];
-                let far = |b: [i32; 2]| length((a[0] - b[0]) as i64, (a[1] - b[1]) as i64) > RANGE + 2 * ONE as i64;
+                let far = |b: [i32; 2]| length((a[0] - b[0]) as i64, (a[1] - b[1]) as i64) > range + if ant { 0 } else { 2 * ONE as i64 };
                 if self.aimed(&self.position, a, target).is_none_or(far) {
                     target = ALONE;
                 }
             }
             if (target == ALONE && turn.is_multiple_of(5)) || turn.is_multiple_of(40) {
-                target = self.spot(i);
+                target = self.spot(i, range, indirect);
                 if target == ALONE && self.based {
-                    target = self.besiege(self.position[i], self.army_of[i], RANGE);
+                    target = self.besiege(self.position[i], self.army_of[i], range, indirect);
                 }
             }
             self.target[i] = target;
@@ -603,23 +783,64 @@ impl World {
             }
             let a = self.position[i];
             let Some(b) = self.aimed(&self.position, a, target) else { continue };
+            // A wall can cut off an existing target between acquisition checks.
+            if (walls || rank.ranged) && !indirect {
+                let sight = if target & SITE == 0 { b } else {
+                    self.base.board.sites[(target & !SITE) as usize].edge(a, 4 * ONE)
+                };
+                if !self.ground.sees(a, sight) {
+                    self.target[i] = ALONE;
+                    continue;
+                }
+            }
             let (dx, dz) = ((b[0] - a[0]) as i64, (b[1] - a[1]) as i64);
             let look = unit(dx, dz);
             if look[0] * self.facing[i][0] + look[1] * self.facing[i][1] < 950 * ONE {
                 continue;
             }
             let away = length(dx, dz);
-            let walking = length(self.velocity[i][0] as i64, self.velocity[i][1] as i64) > 150;
-            let odds = (72 - away / ONE as i64) / if walking { 2 } else { 1 };
-            let hit = (self.chance(100) as i64) < odds || target & SITE != 0;
-            self.reload[i] = 26 + self.chance(18) as u8;
-            self.kick[i] = KICK;
-            if hit {
-                let harm = 25 + self.chance(26) as i32;
-                self.hits.push(Hit { due: self.tick + 1 + (away / BULLET as i64) as u64, to: target, from: i as u16, harm });
+            if ant {
+                let bug = self.base.bugs[i];
+                let reload = if rank.ranged { 24 } else { 15 };
+                self.reload[i] = (reload * 100 / (100 + 35 * rank.stacks(Perk::RapidFire))) as u8;
+                let mut due = self.tick + 1;
+                if rank.ranged {
+                    due += (away / SPIT as i64) as u64;
+                    self.events.push(Event::Shot { from: i as u16, to: target, hit: true });
+                }
+                self.hits.push(Hit { due, to: target, from: i as u16,
+                    harm: (if target & SITE != 0 { bug.siege } else { bug.bite }) << rank.level });
+                continue;
             }
-            self.events.push(Event::Shot { from: i as u16, to: target, hit });
+            let first = self.hits.len();
+            for _ in 0..=rank.stacks(Perk::DualWield) {
+                if kind.specialist() {
+                    self.fire_specialist(i, target, b, away);
+                } else if !kind.infantry() {
+                    self.fire_vehicle(i, target, b, away);
+                } else {
+                    self.fire_rifle(i, target, away);
+                }
+                self.pellets(i, b, range, 4 * rank.stacks(Perk::Shotgun));
+            }
+            let rapid = rank.stacks(Perk::RapidFire);
+            self.reload[i] = (self.reload[i] as i32 * 100 / (100 + 35 * rapid)).max(1) as u8;
+            self.special_ammo(first);
         }
+    }
+
+    fn fire_rifle(&mut self, i: usize, target: u16, away: i64) {
+        let walking = length(self.velocity[i][0] as i64, self.velocity[i][1] as i64) > 150;
+        let odds = (72 - away / ONE as i64) / if walking { 2 } else { 1 };
+        let odds = if self.base.board.swarm.is_some() { (odds + 18 * self.rank(i).stacks(Perk::Sniper) as i64).clamp(25, 99) } else { odds };
+        let hit = (self.chance(100) as i64) < odds || target & SITE != 0;
+        self.reload[i] = 26 + self.chance(18) as u8;
+        self.kick[i] = KICK;
+        if hit {
+            let harm = 25 + self.chance(26) as i32;
+            self.hits.push(Hit { due: self.tick + 1 + (away / BULLET as i64) as u64, to: target, from: i as u16, harm });
+        }
+        self.events.push(Event::Shot { from: i as u16, to: target, hit });
     }
 
     fn quarry(&mut self, s: usize) -> Option<(usize, [i32; 2])> {
@@ -696,11 +917,12 @@ impl World {
     }
 
     fn sort(&mut self) {
+        let size = self.ground.size;
         self.bins.fill(0);
         for (p, alive) in self.position.iter().zip(&self.alive) {
             if *alive {
-                let (x, z) = bin(*p);
-                self.bins[(x + z * BINS_X) as usize] += 1;
+                let (x, z) = bin(size, *p);
+                self.bins[(x + z * size.bins_x()) as usize] += 1;
             }
         }
         let mut sum = 0;
@@ -709,8 +931,8 @@ impl World {
             *b = sum;
         }
         for i in (0..self.position.len()).rev().filter(|&i| self.alive[i]) {
-            let (x, z) = bin(self.position[i]);
-            let b = &mut self.bins[(x + z * BINS_X) as usize];
+            let (x, z) = bin(size, self.position[i]);
+            let b = &mut self.bins[(x + z * size.bins_x()) as usize];
             *b -= 1;
             self.sorted[*b as usize] = i as u32;
             self.packed[*b as usize] = self.position[i];
@@ -719,12 +941,22 @@ impl World {
     }
 
     pub fn step(&mut self, orders: &[Order]) {
+        let size = self.ground.size;
         self.tick += 1;
         for order in orders {
+            if let Some(s) = &self.base.board.swarm {
+                if order.army >= s.players { continue; }
+                self.base.board.focus_player(order.army);
+            }
             self.command(order);
         }
+        self.base.board.focus_player(0);
         self.events.clear();
+        let impacts = self.hits.len();
+        self.land_shells();
+        self.special_ammo(impacts);
         self.hurt();
+        if self.base.board.swarm.is_some() { self.regenerate(); }
         self.wander();
         if self.fight {
             self.shoot();
@@ -750,9 +982,15 @@ impl World {
             let (ax, az) = ((aim[0] - here[0]) as i64, (aim[1] - here[1]) as i64);
             let far = length(ax, az);
             let field = &self.fields[self.route[i] as usize];
-            if self.blind[i] > 0 {
+            // Swarms follow the whole trail. Periodic straight-line shortcuts
+            // toward the HQ would steer them into the inside of every bend.
+            let ant = self.army_of[i] == 1 && self.base.board.swarm.is_some();
+            if ant {
+                self.base.bugs[i].check_progress(self.tick + i as u64, here, self.target[i] == ALONE && far > 12 * one && self.glued[i] == 0);
+                self.blind[i] = 1;
+            } else if self.blind[i] > 0 {
                 self.blind[i] -= 1;
-            } else if (self.tick + i as u64).is_multiple_of(4) && !self.ground.sees(here, aim) {
+            } else if (self.tick + i as u64).is_multiple_of(4) && !self.ground.direct_route(here, aim) {
                 self.blind[i] = 8;
             }
             let clear = self.blind[i] == 0;
@@ -760,33 +998,68 @@ impl World {
             let way = length((field.goal[0] - here[0]) as i64, (field.goal[1] - here[1]) as i64);
             if !clear && way > 12 * one {
                 wish = field.direction(here);
+                if ant && way > 22 * one && self.base.bugs[i].squeeze == 0 {
+                    wish = self.ground.swarm_direction(here, wish, self.base.bugs[i].lane);
+                }
             }
             if wish == [0, 0] && far > one / 3 {
                 wish = unit(ax, az);
             }
             let foe = self.target[i];
-            let truck = self.kind[i] == Kind::Truck;
-            let top = if truck { DRIVE } else { SPEED };
+            let truck = !self.kind[i].infantry();
+            let top = match self.kind[i] {
+                _ if ant => {
+                    let bug = self.base.bugs[i];
+                    let dash = bug.dashing(self.tick) && foe == ALONE && self.glued[i] == 0;
+                    self.rank(i).speed(bug.speed) * if dash { 3 } else { 1 }
+                }
+                Kind::Mortar => SPEED * 3 / 4,
+                k if k.infantry() => SPEED,
+                Kind::Tank => 375,
+                Kind::Artillery => 295,
+                _ => DRIVE,
+            };
+            let top = if !ant && self.base.board.swarm.is_some() { self.rank(i).speed(top) } else { top };
+            let top = if self.glued[i] > 0 {
+                self.glued[i] -= 1;
+                top / 4
+            } else { top };
             let stand = self.bold[i] && foe != ALONE;
             if stand {
                 wish = [0, 0];
             }
             let pace = if far > NEAR { top as i64 } else { (far / 4).min(top as i64) };
-            let pace = pace * (960 + (i as i64 * 37) % 128) / one;
+            let pace = if ant { pace } else { pace * (960 + (i as i64 * 37) % 128) / one };
 
-            let (bx, bz) = bin(here);
+            let (bx, bz) = bin(size, here);
             let mut push = [0i64; 2];
             let mut walls = [[0i32; 2]; 8];
             let mut wall_count = 0;
-            for z in (bz - 1).max(0)..=(bz + 1).min(BINS_Z - 1) {
-                let from = self.bins[((bx - 1).max(0) + z * BINS_X) as usize] as usize;
-                let to = self.bins[((bx + 1).min(BINS_X - 1) + z * BINS_X + 1) as usize] as usize;
+            // Reserve more room between large bodies, bounded by the trail width.
+            let radius = |u: usize| 1600 << self.rank(u).bug_size();
+            let reach = if ant { 5 } else { 1 };
+            let mut pack = 0i64;
+            let mut neighbors = 0i64;
+            for z in (bz - reach).max(0)..=(bz + reach).min(size.bins_z() - 1) {
+                let from = self.bins[((bx - reach).max(0) + z * size.bins_x()) as usize] as usize;
+                let to = self.bins[((bx + reach).min(size.bins_x() - 1) + z * size.bins_x() + 1) as usize] as usize;
                 for k in from..to {
                     let (dx, dz) = (here[0] - self.packed[k][0], here[1] - self.packed[k][1]);
-                    if dx.abs() >= SPACING || dz.abs() >= SPACING {
+                    let other = self.sorted[k] as usize;
+                    let spacing = if ant && self.army_of[other] == 1 {
+                        // Keep packs together along the route without pulling
+                        // them sideways off their chosen paths or into walls.
+                        if other != i && !stand && way > 25 * one && dx.abs() < 14*ONE && dz.abs() < 14*ONE {
+                            let forward = (dx as i64 * wish[0] as i64 + dz as i64 * wish[1] as i64) / one;
+                            let relative = (self.base.bugs[other].speed - top) as i64;
+                            pack += relative/2 - forward/65;
+                            neighbors += 1;
+                        }
+                        if self.base.bugs[i].squeeze > 0 { SPACING } else { radius(i) + radius(other) }
+                    } else if self.rest_packed[k] == self.rest[i] { SPACING } else { SQUEEZE };
+                    if dx.abs() >= spacing || dz.abs() >= spacing {
                         continue;
                     }
-                    let spacing = if self.rest_packed[k] == self.rest[i] { SPACING } else { SQUEEZE };
                     let square = dx * dx + dz * dz;
                     if square >= spacing * spacing || self.sorted[k] as usize == i {
                         continue;
@@ -806,8 +1079,9 @@ impl World {
                     push[1] += dz as i64 * depth / d;
                 }
             }
-            for t in &self.base.trucks {
-                let u = t.unit() as usize;
+            let vehicles = self.base.trucks.iter().map(|t| t.unit()).chain(self.base.board.builder.iter().flatten().copied()).chain(self.base.armor.iter().copied());
+            for vehicle in vehicles {
+                let u = vehicle as usize;
                 let there = self.previous[u];
                 let (dx, dz) = ((here[0] - there[0]) as i64, (here[1] - there[1]) as i64);
                 let berth = if truck { BERTH as i64 * 3 / 2 } else { BERTH as i64 };
@@ -825,6 +1099,9 @@ impl World {
                 push = push.map(|p| p / 2);
                 wall_count = 0;
             }
+            let pace = if neighbors > 0 {
+                pace + (pack / neighbors).clamp(-pace/3, pace/3)
+            } else { pace };
             let want = [wish[0] as i64 * pace / one, wish[1] as i64 * pace / one];
             let old = self.velocity[i];
             let against = (push[0] * wish[0] as i64 + push[1] * wish[1] as i64) / one;
@@ -842,7 +1119,7 @@ impl World {
                 }
             }
             let speed = length(v[0], v[1]);
-            let most = top as i64 * 3 / 2;
+            let most = if ant { (top as i64 * 3 / 2).min(2*one - 1) } else { top as i64 * 3 / 2 };
             if speed > most {
                 v = [v[0] * most / speed, v[1] * most / speed];
             }
@@ -905,8 +1182,20 @@ impl World {
             army: self.army_of[i],
             figure: match self.kind[i] {
                 _ if !self.alive[i] => FALLEN,
+                // Species use codes 2..4. Keep bodies within the trail width
+                // after the second doubling, while combat ranks keep growing.
+                _ if self.army_of[i] == 1 && self.base.board.swarm.is_some() => {
+                    (2 + self.base.bugs[i].species) | (self.rank(i).bug_size() << 4)
+                }
                 Kind::Soldier => (i * 7 % 5 < 2) as u8 | self.kick[i] << 4,
+                Kind::Dozer => 10,
+                Kind::HalfTrack => 11 | self.kick[i] << 4,
+                Kind::Tank => 12 | self.kick[i] << 4,
+                Kind::Artillery => 13 | self.kick[i] << 4,
+                Kind::Medic => 14,
                 Kind::Truck => 8 + (self.load_of(i) > 0) as u8,
+                // High bit marks specialist meshes. Bits 4..6 still carry recoil.
+                kind => 0x80 | (kind as u8 - Kind::Sniper as u8) | self.kick[i] << 4,
             },
         }));
     }
@@ -923,6 +1212,10 @@ impl World {
         for v in &self.health {
             add(*v);
         }
+        for (i, &ticks) in self.glued.iter().enumerate() {
+            if ticks != 0 { add(i as i32); add(ticks as i32); }
+        }
+        self.tally_shells(&mut add);
         if self.based {
             self.tally(&mut add);
         }

@@ -7,9 +7,9 @@ struct Globals
     float3 right;
     float time;
     float3 up;
-    float pad_up;
+    float focus;
     float3 forward;
-    float pad_forward;
+    float aperture;
     float3 sun_direction;
     float sun_texel;
     float3 sun_color;
@@ -28,7 +28,7 @@ struct Globals
     float marker_kind;
     float2 chosen;
     float chosen_radius;
-    float spare;
+    float map_sun;
 };
 
 struct Vertex
@@ -64,14 +64,10 @@ struct Draw
     uint first_instance;
 };
 
-struct Quad
+struct Glyph
 {
-    float2 low;
-    float2 size;
-    float4 data;
-    uint2 back;
-    uint edge;
-    uint kind;
+    float2 position;
+    uint2 bits;
 };
 
 struct Spark
@@ -114,10 +110,10 @@ static const uint DEPTH = 3;
 static const uint AO_RAW = 4;
 static const uint AO = 5;
 static const uint HDR = 6;
-static const uint HALF = 7;
+static const uint LENS_SHARP = 7;
+static const uint LENS = 8;
 static const uint BLOOM = 9;
 static const uint BLOOM_LEVELS = 5;
-static const uint FONT = 14;
 
 static const float PI = 3.14159265;
 
@@ -158,16 +154,34 @@ float4 unorm8(uint v)
     return float4(v & 255, v >> 8 & 255, v >> 16 & 255, v >> 24) / 255.0;
 }
 
-float3 mould(Instance i, float3 local)
+// Building vertex thickness holds a one-based brick ID. Surface.w is the
+// distance to the covering brick, zero for exposed parts, 255 for equipment.
+// Keep the same visibility test in color, depth and shadow passes.
+static const uint BUILDING = 32;
+float3 assembled(Instance i, Vertex v)
 {
-    if (i.kind >> 16 != 0)
-        local.y = min(local.y, float(i.kind >> 16) * 0.01);
-    return local;
+    uint range = v.words[4] >> 24;
+    if ((i.kind & BUILDING) != 0)
+    {
+        uint next = i.kind >> 16; // Zero denotes a complete building or placement preview.
+        uint id = v.words[1] >> 16;
+        if (range == 255)
+            return next == 0 ? vertex_local(v) : float3(0);
+        if ((next != 0 && id >= next) || (range != 0 && (next == 0 || id + range < next)))
+            return float3(0);
+    }
+    else if ((i.kind & 16) != 0 && range != 0)
+    {
+        uint stage = (i.kind >> 16) == 0 ? 15 : (i.kind >> 16);
+        uint until = range >> 4;
+        if (stage < (range & 15) || (until != 0 && stage >= until))
+            return float3(0, 0, 0);
+    }
+    return vertex_local(v);
 }
 
 float3 place(Instance i, float3 local)
 {
-    local = mould(i, local);
     return i.position + rotate(i.rotation, local * i.scale);
 }
 

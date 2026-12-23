@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.24)
+project(battalion_ui LANGUAGES C CXX)
+include(FetchContent)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}/lib")
+set(CMAKE_DISABLE_FIND_PACKAGE_Freetype ON)
+foreach(dep ZLIB BZIP2 PNG BROTLI HARFBUZZ)
+    set(FT_DISABLE_${dep} ON CACHE BOOL "" FORCE)
+endforeach()
+FetchContent_Declare(freetype
+    URL https://codeload.github.com/freetype/freetype/tar.gz/refs/tags/VER-2-13-3
+    URL_HASH SHA256=bc5c898e4756d373e0d991bab053036c5eb2aa7c0d5c67e8662ddc6da40c4103)
+FetchContent_MakeAvailable(freetype)
+if(NOT TARGET Freetype::Freetype)
+    add_library(Freetype::Freetype ALIAS freetype)
+endif()
+FetchContent_Declare(rml
+    URL https://codeload.github.com/mikke89/RmlUi/tar.gz/refs/tags/6.3
+    URL_HASH SHA256=d977298bb6147610e5984d5db85ddf284020d655a8713913f6982074f1dbdede)
+FetchContent_MakeAvailable(rml)
+add_library(battalion_ui STATIC bridge.cpp)
+target_link_libraries(battalion_ui PRIVATE RmlUi::Core)
+target_compile_features(battalion_ui PRIVATE cxx_std_17)
+if(MSVC)
+    target_compile_options(rmlui_core PRIVATE /MP8)
+endif()

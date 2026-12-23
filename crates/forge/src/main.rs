@@ -1,10 +1,13 @@
+mod armor;
 mod base;
-mod font;
+mod bricks;
+mod effects;
 mod mesher;
 mod props;
 mod room;
 mod sdf;
 mod soldier;
+mod sound;
 
 use kit::math::{Vec3, vec3};
 use std::path::Path;
@@ -17,18 +20,23 @@ fn sculpt(name: &str, model: &dyn mesher::Model, cell: f32, targets: &[usize], f
         return;
     }
     let start = Instant::now();
+    let thickness = match name {
+        "bomb" | "grenade" | "puff" | "rocket" | "turret" | "track" => effects::thickness,
+        _ => mesher::thickness,
+    };
     let raw = mesher::surface_nets(model, cell);
     let mut lods: Vec<_> = mesher::simplify(model, &raw, targets)
         .iter()
-        .map(|lod| mesher::finish(model, lod, cell * 0.35, reach))
+        .map(|lod| mesher::finish(model, lod, cell * 0.35, reach, thickness))
         .collect();
     if let Some(target) = far {
         let bold = mesher::Bold { model, grow: cell * 1.2 };
         let raw = mesher::surface_nets(&bold, cell * 3.4);
         let lod = &mesher::simplify(&bold, &raw, &[target])[0];
-        lods.push(mesher::finish(&bold, lod, cell * 3.0, reach));
+        lods.push(mesher::finish(&bold, lod, cell * 3.0, reach, thickness));
     }
     let (center, extent) = mesher::frame_of(model);
+    bricks::append(name, center, extent, &mut lods);
     let sizes: Vec<_> = lods.iter().map(|l| l.1.len() / 3).collect();
     save(&format!("meshes/{name}.mesh"), &kit::mesh::write(center, extent, &lods));
     println!("{name}: {} triangles to {sizes:?} in {:.1?}", raw.triangles.len(), start.elapsed());
@@ -55,7 +63,8 @@ fn shaders() {
         ("wood", "compute", "main"),
         ("ao", "compute", "main"),
         ("ao_blur", "compute", "main"),
-        ("halve", "compute", "main"),
+        ("lens_prepare", "compute", "main"),
+        ("lens_blur", "compute", "main"),
         ("bloom_down", "compute", "main"),
         ("bloom_up", "compute", "main"),
         ("final_fs", "fragment", "fragment_main"),
@@ -63,8 +72,8 @@ fn shaders() {
         ("ring_fs", "fragment", "fragment_main"),
         ("spark_vs", "vertex", "vertex_main"),
         ("spark_fs", "fragment", "fragment_main"),
-        ("ui_vs", "vertex", "vertex_main"),
-        ("ui_fs", "fragment", "fragment_main"),
+        ("text_vs", "vertex", "vertex_main"),
+        ("text_fs", "fragment", "fragment_main"),
     ];
     let slangc = std::env::var("SLANGC").unwrap_or("slangc".into());
     std::thread::scope(|s| {
@@ -96,13 +105,33 @@ fn main() {
     if want("shaders") {
         shaders();
     }
-    if want("font") {
-        save("ui/font.bin", &font::bake());
-        println!("font");
+    if want("sounds") {
+        for (name, data) in sound::bake() {
+            save(&format!("sounds/{name}.wav"), &data);
+        }
+        println!("sounds");
+    }
+    if want("effects") {
+        use effects::*;
+        std::thread::scope(|s| {
+            s.spawn(|| sculpt("bomb", &Shell, 0.035, &[1600, 600, 240], Some(90), 0.5));
+            s.spawn(|| sculpt("grenade", &Grenade, 0.035, &[1600, 600, 240], Some(90), 0.5));
+            s.spawn(|| sculpt("puff", &Puff, 0.045, &[2400, 900, 320], Some(120), 0.6));
+            s.spawn(|| sculpt("rocket", &Rocket, 0.035, &[1600, 600, 240], Some(90), 0.5));
+            s.spawn(|| sculpt("turret", &Turret, 0.03, &[6000, 2200, 800], Some(300), 0.9));
+            s.spawn(|| sculpt("track", &Track, 0.035, &[3000, 1000, 400], Some(160), 0.9));
+        });
     }
     if want("room") {
         save("room.bin", &room::bake());
         println!("room");
+    }
+    if want("specialists") {
+        std::thread::scope(|s| {
+            for kit in soldier::specialist::Kit::ALL {
+                s.spawn(move || sculpt(kit.name(), &kit.model(), 0.027, &[24000, 6000, 1800], Some(700), 0.9));
+            }
+        });
     }
     if want("soldier") {
         let targets = [24000, 6000, 1800];
@@ -124,14 +153,21 @@ fn main() {
     if want("base") {
         use base::*;
         std::thread::scope(|s| {
-            let big = [14000, 5000, 1800];
-            s.spawn(move || sculpt("quarters", &Quarters, 0.085, &big, Some(700), 0.9));
-            s.spawn(move || sculpt("barracks", &Barracks, 0.07, &big, Some(700), 0.9));
-            s.spawn(move || sculpt("depot", &Depot(Caps::new(34, 2.7, 2.4, 1.0)), 0.07, &big, Some(700), 0.9));
-            s.spawn(move || sculpt("tower", &Tower(soldier::Soldier::rifleman()), 0.055, &big, Some(800), 0.9));
-            s.spawn(|| sculpt("heap", &Heap(Caps::new(75, 4.7, 4.4, 1.45)), 0.11, &[9000, 4000, 1800], Some(700), 0.9));
-            for (name, load) in [("truck", None), ("truck_full", Some(Caps::new(16, 1.1, 1.3, 0.62)))] {
-                s.spawn(move || sculpt(name, &Truck(load), 0.035, &[9000, 3500, 1300], Some(500), 0.9));
+            s.spawn(|| sculpt("dozer", &Dozer, 0.036, &[11000, 4500, 1500], Some(600), 0.9));
+            s.spawn(|| sculpt("quarters", &Radio, 0.065, &[6000, 2200, 900], Some(400), 0.9));
+            s.spawn(|| sculpt("tower", &Guard(soldier::Soldier::rifleman()), 0.04, &[6000, 2200, 900], Some(400), 0.9));
+            for name in ["heap", "barracks", "depot", "cargo", "vehicle_depot", "wall",
+                         "pillbox", "barricade", "spikes", "glue", "mine", "heavy_mine"] {
+                if want(name) || !want("only") {
+                    save(&format!("meshes/{name}.mesh"), &bricks::standalone(name));
+                }
+            }
+            use armor::Armor::*;
+            for (name, model) in [("halftrack", HalfTrack), ("tank", Tank), ("artillery", Artillery), ("medic", Medic)] {
+                s.spawn(move || sculpt(name, &model, 0.04, &[12000, 4500, 1600], Some(650), 0.85));
+            }
+            for name in ["truck", "truck_full"] {
+                s.spawn(move || sculpt(name, &Truck, 0.035, &[9000, 3500, 1300], Some(500), 0.9));
             }
             s.spawn(|| sculpt("flag", &Flag, 0.045, &[3000, 1200, 500], Some(250), 0.5));
             s.spawn(|| sculpt("shard", &Shard, 0.045, &[900, 400, 160], Some(80), 0.5));

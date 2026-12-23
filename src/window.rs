@@ -1,4 +1,3 @@
-use crate::keys::{Bind, Deed, Keys};
 use ash::vk;
 use sdl3_sys::everything::*;
 use std::ffi::{CStr, c_char};
@@ -6,6 +5,9 @@ use std::ffi::{CStr, c_char};
 #[derive(Default)]
 pub struct Input {
     pub quit: bool,
+    pub editor: bool,
+    pub browse_map: bool,
+    pub skirmish: bool,
     pub drag: [f32; 2],
     pub wheel: f32,
     pub pan: [f32; 2],
@@ -13,16 +15,26 @@ pub struct Input {
     pub fast: bool,
     pub stats: bool,
     pub vsync: bool,
+    pub mute: bool,
+    pub mute_narrator: bool,
+    pub volume: i32,
+    pub ui_click: bool,
+    pub blur: bool,
     pub screenshot: bool,
     pub fullscreen: bool,
     pub reset: bool,
     pub benchmark: bool,
     pub army: Option<usize>,
+    pub restart: Option<usize>,
+    pub map_order: Option<[f32; 2]>,
     pub tilt: f32,
     pub mouse: Option<[f32; 2]>,
     pub press: Option<([f32; 2], u8)>,
     pub release: Option<[f32; 2]>,
     pub send: Option<[f32; 2]>,
+    pub draw: Option<crate::command::Shape>,
+    pub send_up: Option<[f32; 2]>,
+    pub lost_focus: bool,
     pub shift: bool,
     pub everyone: bool,
     pub halt: bool,
@@ -30,46 +42,23 @@ pub struct Input {
     pub again: bool,
     pub menu: Option<usize>,
     pub train: bool,
+    pub recruit: Option<sim::Kind>,
+    pub gather: bool,
+    pub builder: bool,
+    pub work: bool,
     pub undo: bool,
     pub host: bool,
+    pub start_match: bool,
     pub join: bool,
     pub cancel: bool,
     pub typed: String,
     pub erase: usize,
     pub group: Option<(usize, bool)>,
-    pub enter: bool,
-    pub keys: bool,
-    pub key: Option<Bind>,
-}
-
-impl Input {
-    pub fn perform(&mut self, deed: Deed, ctrl: bool) {
-        match deed {
-            Deed::Up | Deed::Down | Deed::Left | Deed::Right | Deed::TurnLeft | Deed::TurnRight | Deed::TiltUp | Deed::TiltDown => {}
-            Deed::Home => self.reset = true,
-            Deed::Everyone => self.everyone = true,
-            Deed::Halt => self.halt = true,
-            Deed::Group(n) => self.group = Some((n, ctrl)),
-            Deed::Build(n) => self.menu = Some(n),
-            Deed::Train => self.train = true,
-            Deed::Undo => self.undo = true,
-            Deed::Again => self.again = true,
-            Deed::Army(n) => self.army = Some(n),
-            Deed::Host => self.host = true,
-            Deed::Join => self.join = true,
-            Deed::Keys => self.keys = true,
-            Deed::Stats => self.stats = true,
-            Deed::Vsync => self.vsync = true,
-            Deed::Benchmark => self.benchmark = true,
-            Deed::Full => self.fullscreen = true,
-            Deed::Screenshot => self.screenshot = true,
-        }
-    }
 }
 
 pub struct Window {
-    raw: *mut SDL_Window,
-    full: bool,
+    pub(crate) raw: *mut SDL_Window,
+    pub full: bool,
 }
 
 fn error() -> String {
@@ -175,12 +164,14 @@ impl Window {
                 "double" => button(SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_BUTTON_LEFT as i32, 2),
                 "release" => button(SDL_EVENT_MOUSE_BUTTON_UP, SDL_BUTTON_LEFT as i32, 1),
                 "send" => button(SDL_EVENT_MOUSE_BUTTON_DOWN, SDL_BUTTON_RIGHT as i32, 1),
+                "send_up" => button(SDL_EVENT_MOUSE_BUTTON_UP, SDL_BUTTON_RIGHT as i32, 1),
                 "move" => {
                     event.motion.r#type = SDL_EVENT_MOUSE_MOTION;
                     event.motion.x = x;
                     event.motion.y = y;
                 }
                 "shift" => return SDL_SetModState(SDL_KMOD_LSHIFT),
+                "ctrl" => return SDL_SetModState(SDL_KMOD_LCTRL),
                 "plain" => return SDL_SetModState(SDL_KMOD_NONE),
                 _ => {
                     let (code, held) = match act.split_once('+') {
@@ -198,7 +189,7 @@ impl Window {
         }
     }
 
-    pub fn input(&mut self, keys: &mut Keys) -> Input {
+    pub fn input(&mut self, ui: &mut crate::ui::Ui) -> Input {
         let mut input = Input::default();
         unsafe {
             let (mut w, mut h) = (1, 1);
@@ -208,9 +199,11 @@ impl Window {
             while SDL_PollEvent(&mut event) {
                 match SDL_EventType(event.r#type) {
                     SDL_EVENT_QUIT => input.quit = true,
+                    SDL_EVENT_WINDOW_FOCUS_LOST => input.lost_focus = true,
                     SDL_EVENT_MOUSE_WHEEL => input.wheel += event.wheel.y,
                     SDL_EVENT_MOUSE_MOTION => {
                         input.mouse = Some(at(event.motion.x, event.motion.y));
+                        ui.pointer(input.mouse.unwrap(), 0);
                         if (event.motion.state & SDL_BUTTON_MMASK).0 != 0 {
                             input.drag[0] += event.motion.xrel;
                             input.drag[1] += event.motion.yrel;
@@ -218,43 +211,97 @@ impl Window {
                     }
                     SDL_EVENT_MOUSE_BUTTON_DOWN => {
                         let place = at(event.button.x, event.button.y);
+                        let left = event.button.button as i32 == SDL_BUTTON_LEFT as i32;
+                        if ui.pointer(place, left as i32) {
+                            if event.button.button as i32 == SDL_BUTTON_RIGHT as i32 {
+                                input.map_order = ui.map_point();
+                            }
+                            continue;
+                        }
                         match event.button.button as i32 {
                             b if b == SDL_BUTTON_LEFT as i32 => input.press = Some((place, event.button.clicks)),
-                            b if b == SDL_BUTTON_RIGHT as i32 => input.send = Some(place),
+                            b if b == SDL_BUTTON_RIGHT as i32 => {
+                                input.send = Some(place);
+                                let mods = SDL_GetModState();
+                                input.draw = if (mods & SDL_KMOD_SHIFT).0 != 0 {
+                                    Some(crate::command::Shape::Square)
+                                } else if (mods & SDL_KMOD_CTRL).0 != 0 {
+                                    Some(crate::command::Shape::Stroke)
+                                } else {
+                                    None
+                                };
+                            }
                             _ => {}
                         }
                     }
-                    SDL_EVENT_MOUSE_BUTTON_UP if event.button.button as i32 == SDL_BUTTON_LEFT as i32 => {
-                        input.release = Some(at(event.button.x, event.button.y));
+                    SDL_EVENT_MOUSE_BUTTON_UP if event.button.button as i32 == SDL_BUTTON_RIGHT as i32 => {
+                        input.send_up = Some(at(event.button.x, event.button.y));
                     }
-                    SDL_EVENT_KEYMAP_CHANGED => keys.refresh(),
+                    SDL_EVENT_MOUSE_BUTTON_UP if event.button.button as i32 == SDL_BUTTON_LEFT as i32 => {
+                        let place = at(event.button.x, event.button.y);
+                        if !ui.pointer(place, 2) { input.release = Some(place); }
+                    }
                     SDL_EVENT_KEY_DOWN if event.key.scancode == SDL_SCANCODE_BACKSPACE => input.erase += 1,
                     SDL_EVENT_KEY_DOWN if !event.key.repeat => {
                         Self::typing(&event.key, &mut input.typed);
-                        let (code, held) = (event.key.scancode, event.key.r#mod);
-                        let ctrl = (held & SDL_KMOD_CTRL).0 != 0;
-                        input.cancel |= code == SDL_SCANCODE_ESCAPE;
-                        input.enter |= code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER;
-                        if (held & (SDL_KMOD_ALT | SDL_KMOD_GUI)).0 == 0 {
-                            if Bind::usable(code) {
-                                input.key = Some(Bind { code, ctrl });
-                            }
-                            if let Some(deed) = keys.find(code, ctrl) {
-                                input.perform(deed, ctrl);
-                            }
+                        match event.key.scancode {
+                        SDL_SCANCODE_ESCAPE => input.cancel = true,
+                        SDL_SCANCODE_F9 => input.host = true,
+                        SDL_SCANCODE_F10 => input.join = true,
+                        SDL_SCANCODE_F1 => input.stats = true,
+                        SDL_SCANCODE_M if (event.key.r#mod & SDL_KMOD_SHIFT).0 != 0 => input.mute_narrator = true,
+                        SDL_SCANCODE_M => input.mute = true,
+                        SDL_SCANCODE_EQUALS | SDL_SCANCODE_KP_PLUS => input.volume += 1,
+                        SDL_SCANCODE_MINUS | SDL_SCANCODE_KP_MINUS => input.volume -= 1,
+                        SDL_SCANCODE_F2 => input.vsync = true,
+                        SDL_SCANCODE_F3 => input.benchmark = true,
+                        SDL_SCANCODE_F4 => input.blur = true,
+                        SDL_SCANCODE_F5 => input.army = Some(0),
+                        SDL_SCANCODE_F6 => input.army = Some(1),
+                        SDL_SCANCODE_F7 => input.army = Some(2),
+                        SDL_SCANCODE_F8 => input.army = Some(3),
+                        SDL_SCANCODE_RETURN => input.again = true,
+                        SDL_SCANCODE_B => input.builder = true,
+                        SDL_SCANCODE_Z => input.menu = Some(0),
+                        SDL_SCANCODE_X => input.menu = Some(1),
+                        SDL_SCANCODE_C => input.menu = Some(2),
+                        SDL_SCANCODE_V => input.menu = Some(3),
+                        SDL_SCANCODE_N => input.menu = Some(4),
+                        SDL_SCANCODE_L => input.menu = Some(5),
+                        SDL_SCANCODE_J => input.menu = Some(6),
+                        SDL_SCANCODE_K => input.menu = Some(7),
+                        SDL_SCANCODE_Y => input.menu = Some(8),
+                        SDL_SCANCODE_U => input.menu = Some(9),
+                        SDL_SCANCODE_I => input.menu = Some(10),
+                        SDL_SCANCODE_O => input.menu = Some(11),
+                        SDL_SCANCODE_T => input.train = true,
+                        SDL_SCANCODE_G => input.undo = true,
+                        SDL_SCANCODE_H => input.halt = true,
+                        SDL_SCANCODE_A if (event.key.r#mod & SDL_KMOD_CTRL).0 != 0 => input.everyone = true,
+                        code if (SDL_SCANCODE_1.0..=SDL_SCANCODE_9.0).contains(&code.0) => {
+                            input.group = Some(((code.0 - SDL_SCANCODE_1.0) as usize, (event.key.r#mod & SDL_KMOD_CTRL).0 != 0));
                         }
+                        SDL_SCANCODE_F11 => input.fullscreen = true,
+                        SDL_SCANCODE_F12 => input.screenshot = true,
+                        SDL_SCANCODE_HOME => input.reset = true,
+                        _ => {}
+                    }
                     }
                     _ => {}
                 }
             }
-            let state = SDL_GetKeyboardState(std::ptr::null_mut());
+            let keys = SDL_GetKeyboardState(std::ptr::null_mut());
+            let held = |a: SDL_Scancode, b: SDL_Scancode| (*keys.add(a.0 as usize) || *keys.add(b.0 as usize)) as i32 as f32;
+            input.pan[0] = held(SDL_SCANCODE_D, SDL_SCANCODE_RIGHT) - held(SDL_SCANCODE_A, SDL_SCANCODE_LEFT);
+            input.pan[1] = held(SDL_SCANCODE_W, SDL_SCANCODE_UP) - held(SDL_SCANCODE_S, SDL_SCANCODE_DOWN);
+            input.turn = held(SDL_SCANCODE_E, SDL_SCANCODE_E) - held(SDL_SCANCODE_Q, SDL_SCANCODE_Q);
+            input.tilt = held(SDL_SCANCODE_R, SDL_SCANCODE_R) - held(SDL_SCANCODE_F, SDL_SCANCODE_F);
             input.shift = (SDL_GetModState() & SDL_KMOD_SHIFT).0 != 0;
             input.fast = input.shift;
             input.hunt = (SDL_GetModState() & SDL_KMOD_CTRL).0 != 0;
-            let held = |deed| keys.held(deed, input.hunt, |code| *state.add(code.0 as usize));
-            input.pan = [held(Deed::Right) - held(Deed::Left), held(Deed::Up) - held(Deed::Down)];
-            input.turn = held(Deed::TurnRight) - held(Deed::TurnLeft);
-            input.tilt = held(Deed::TiltUp) - held(Deed::TiltDown);
+            if input.hunt {
+                input.pan = [0.0; 2];
+            }
         }
         input
     }

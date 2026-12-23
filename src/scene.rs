@@ -20,16 +20,32 @@ pub enum Model {
     Mug,
 }
 
-pub const FIGURES: usize = 17;
-pub const FLAG: u32 = 16;
+pub const DEFENSE: usize = SPECIALIST + sim::Kind::SPECIALISTS.len();
+pub const FIGURES: usize = ANT + 3;
+pub const ANT: usize = DEFENSE + sim::Make::ALL.len() - sim::Make::Pillbox as usize;
+pub const GRENADE: u32 = 33;
+pub const ROCKET: u32 = 34;
+pub const SPECIALIST: usize = 35;
+pub const PUFF: u32 = 29;
+pub const BOMB: u32 = 30;
+pub const TURRET: usize = 31;
+pub const TRACK: usize = 32;
+pub const POOL: u32 = 24;
+pub const BLOB: u32 = 25;
+pub const HOSE: u32 = 26;
+pub const NOZZLE: u32 = 27;
+pub const CARGO: u32 = 20;
+pub const FLAG: u32 = 19;
 pub const PARTS: usize = 6;
-pub const SHARD: usize = 10;
-pub const BUILDING: u32 = 11;
-pub const HEAP: u32 = 15;
-pub const TALL: [f32; 4] = [12.9, 5.3, 6.9, 12.6];
+pub const SHARD: usize = 11;
+pub const BUILDING: u32 = 12;
+pub const HEAP: u32 = 18;
+pub const TRUCK: u32 = 8;
+pub const DOZER: u32 = 10;
+pub const TALL: [f32; sim::Make::ALL.len()] = [14.0, 7.9, 5.5, 12.8, 7.9, 5.5, 4.7, 3.0, 1.9, 1.2, 1.2, 1.2];
 pub const SOLDIERS: usize = 2;
 pub const FIRST_FIGURE: usize = 5;
-pub const MESHES: [&[u8]; 22] = [
+pub const MESHES: [&[u8]; FIRST_FIGURE + FIGURES] = [
     include_bytes!("../assets/meshes/table.mesh"),
     include_bytes!("../assets/meshes/book.mesh"),
     include_bytes!("../assets/meshes/block.mesh"),
@@ -45,13 +61,48 @@ pub const MESHES: [&[u8]; 22] = [
     include_bytes!("../assets/meshes/charger_head.mesh"),
     include_bytes!("../assets/meshes/truck.mesh"),
     include_bytes!("../assets/meshes/truck_full.mesh"),
+    include_bytes!("../assets/meshes/dozer.mesh"),
     include_bytes!("../assets/meshes/shard.mesh"),
     include_bytes!("../assets/meshes/quarters.mesh"),
     include_bytes!("../assets/meshes/barracks.mesh"),
     include_bytes!("../assets/meshes/depot.mesh"),
     include_bytes!("../assets/meshes/tower.mesh"),
+    include_bytes!("../assets/meshes/vehicle_depot.mesh"),
+    include_bytes!("../assets/meshes/wall.mesh"),
     include_bytes!("../assets/meshes/heap.mesh"),
     include_bytes!("../assets/meshes/flag.mesh"),
+    include_bytes!("../assets/meshes/cargo.mesh"),
+    include_bytes!("../assets/meshes/halftrack.mesh"),
+    include_bytes!("../assets/meshes/tank.mesh"),
+    include_bytes!("../assets/meshes/artillery.mesh"),
+    include_bytes!("../assets/meshes/pool.mesh"),
+    include_bytes!("../assets/meshes/blob.mesh"),
+    include_bytes!("../assets/meshes/hose.mesh"),
+    include_bytes!("../assets/meshes/nozzle.mesh"),
+    include_bytes!("../assets/meshes/medic.mesh"),
+    include_bytes!("../assets/meshes/puff.mesh"),
+    include_bytes!("../assets/meshes/bomb.mesh"),
+    include_bytes!("../assets/meshes/turret.mesh"),
+    include_bytes!("../assets/meshes/track.mesh"),
+    include_bytes!("../assets/meshes/grenade.mesh"),
+    include_bytes!("../assets/meshes/rocket.mesh"),
+    include_bytes!("../assets/meshes/sniper.mesh"),
+    include_bytes!("../assets/meshes/gunner.mesh"),
+    include_bytes!("../assets/meshes/flamer.mesh"),
+    include_bytes!("../assets/meshes/grenadier.mesh"),
+    include_bytes!("../assets/meshes/rpg.mesh"),
+    include_bytes!("../assets/meshes/field_medic.mesh"),
+    include_bytes!("../assets/meshes/sergeant.mesh"),
+    include_bytes!("../assets/meshes/mortar.mesh"),
+    include_bytes!("../assets/meshes/pillbox.mesh"),
+    include_bytes!("../assets/meshes/barricade.mesh"),
+    include_bytes!("../assets/meshes/spikes.mesh"),
+    include_bytes!("../assets/meshes/glue.mesh"),
+    include_bytes!("../assets/meshes/mine.mesh"),
+    include_bytes!("../assets/meshes/heavy_mine.mesh"),
+    include_bytes!("../art/sugar_siege/ant.mesh"),
+    include_bytes!("../art/sugar_siege/cricket.mesh"),
+    include_bytes!("../art/sugar_siege/beetle.mesh"),
 ];
 
 const WHITE: Vec3 = vec3(1.0, 1.0, 1.0);
@@ -61,8 +112,18 @@ const YELLOW: Vec3 = vec3(0.55, 0.32, 0.05);
 const TEAL: Vec3 = vec3(0.04, 0.24, 0.2);
 
 pub struct Scene {
-    pub props: Vec<(Model, Instance)>,
+    pub map_sun: Option<Vec3>,
+    pub props: Vec<(usize, Instance)>,
     pub obstacles: Vec<Obstacle>,
+    pub setup: Option<Setup>,
+}
+
+pub struct Setup {
+    pub survival: Option<sim::Arena>,
+    pub size: sim::MapSize,
+    pub homes: [[i32; 2]; 2],
+    pub piles: Vec<[i32; 2]>,
+    pub danger: Vec<u8>,
 }
 
 fn fixed(v: f32) -> i32 {
@@ -72,7 +133,7 @@ fn fixed(v: f32) -> i32 {
 impl Scene {
     fn put(&mut self, model: Model, position: Vec3, turn: f32, tint: Vec3) {
         let rotation = Quat::axis_angle(Vec3::UP, turn);
-        self.props.push((model, Instance { position, scale: 1.0, rotation, tint, kind: 0 }));
+        self.props.push((model as usize, Instance { position, scale: 1.0, rotation, tint, kind: 0 }));
     }
 
     fn wall(&mut self, x: f32, z: f32, half_x: f32, half_z: f32, turn: f32) {
@@ -122,7 +183,7 @@ impl Scene {
     }
 
     pub fn arena() -> Scene {
-        let mut s = Scene { props: Vec::new(), obstacles: Vec::new() };
+        let mut s = Scene { props: Vec::new(), obstacles: Vec::new(), setup: None, map_sun: None };
         s.put(Model::Table, vec3(0.0, -2.0, 0.0), 0.0, WHITE);
         s.props[0].1.kind = 1;
         let half = std::f32::consts::PI;
@@ -138,7 +199,7 @@ impl Scene {
     }
 
     pub fn tabletop() -> Scene {
-        let mut s = Scene { props: Vec::new(), obstacles: Vec::new() };
+        let mut s = Scene { props: Vec::new(), obstacles: Vec::new(), setup: None, map_sun: None };
         s.put(Model::Table, vec3(0.0, -2.0, 0.0), 0.0, WHITE);
         s.props[0].1.kind = 1;
         s.blocks(-14.0, -10.0, 0.25, true);
@@ -164,4 +225,21 @@ pub const HOME: [i32; 2] = [-118 * ONE, 36 * ONE];
 
 pub fn heaps() -> Vec<[i32; 2]> {
     HEAPS.iter().flat_map(|p| [p.map(|v| v * ONE), p.map(|v| -v * ONE)]).collect()
+}
+
+#[test]
+fn toy_units_are_moulded_in_team_plastic_at_every_lod() {
+    use kit::mesh;
+    let models = [0, 1, TRUCK, TRUCK + 1, DOZER, CARGO + 1, CARGO + 2, CARGO + 3, 28];
+    let specialists = SPECIALIST..SPECIALIST + sim::Kind::SPECIALISTS.len();
+    for model in models.into_iter().map(|id| id as usize).chain(specialists) {
+        let file = mesh::read(MESHES[FIRST_FIGURE + model]);
+        for (level, lod) in file.lods.iter().enumerate() {
+            // The resource bricks are separate, staged parts in the loaded truck mesh.
+            for vertex in lod.vertices.chunks_exact(mesh::VERTEX_SIZE) {
+                if model == TRUCK as usize + 1 && vertex[19] != 0 { continue; }
+                assert_eq!(vertex[18], 255, "fixed paint on unit {model} at level {level}");
+            }
+        }
+    }
 }

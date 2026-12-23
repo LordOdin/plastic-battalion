@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Battalion Workshop</title>
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' blob: data:; connect-src 'self' blob: data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:"
+    />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "./node_modules/three/build/three.module.js",
+          "three/addons/": "./node_modules/three/examples/jsm/"
+        }
+      }
+    </script>
+    <script src="./node_modules/lucide/dist/umd/lucide.min.js"></script>
+  </head>
+  <body>
+    <header>
+      <div id="brand">
+        <span><i data-lucide="layers-3"></i></span>WORKSHOP
+      </div>
+      <button id="new" title="New scene"><i data-lucide="file-plus-2"></i></button>
+      <button id="open" title="Open project"><i data-lucide="folder-open"></i>Open</button>
+      <button id="save" title="Save project   Ctrl S"><i data-lucide="save"></i>Save</button>
+      <button id="saveAs" title="Save as"><i data-lucide="save-all"></i></button>
+      <b></b><button id="import"><i data-lucide="import"></i>Import</button>
+      <button id="reload" title="Refresh selected source from disk"><i data-lucide="refresh-cw"></i></button>
+      <div class="fill"></div>
+      <button id="export"><i data-lucide="package"></i>Export map</button>
+      <button class="primary" id="play"><i data-lucide="play"></i>Playtest</button>
+    </header>
+    <main>
+      <aside id="left">
+        <div class="cap">
+          PROJECT<button id="sample" title="Open sample yard"><i data-lucide="house"></i></button>
+        </div>
+        <input id="title" aria-label="Project name" />
+        <button id="navigation"><i data-lucide="route"></i>Navigation &amp; spawns</button>
+        <div id="navtools" hidden></div>
+        <div class="tabs">
+          <button id="assets" class="on">Scene</button><button id="collision">Collision</button
+          ><button id="markers">Markers</button>
+        </div>
+        <div class="search"><i data-lucide="search"></i><input id="filter" placeholder="Filter objects" /></div>
+        <div id="tree"></div>
+        <div class="add">
+          <button id="rect"><i data-lucide="square-dashed"></i>Box</button
+          ><button id="circle"><i data-lucide="circle-dashed"></i>Circle</button
+          ><button id="marker"><i data-lucide="map-pin"></i>Pin</button>
+        </div>
+      </aside>
+      <section id="viewport">
+        <div id="bar" class="float">
+          <button id="undo" title="Undo   Ctrl Z"><i data-lucide="undo-2"></i></button>
+          <button id="redo" title="Redo   Ctrl Y"><i data-lucide="redo-2"></i></button><b></b>
+          <button id="select" title="Select   Q" class="on"><i data-lucide="mouse-pointer-2"></i></button>
+          <button id="translate" title="Move   W"><i data-lucide="move"></i></button>
+          <button id="rotate" title="Rotate   E"><i data-lucide="rotate-3d"></i></button>
+          <button id="scale" title="Scale   R"><i data-lucide="scaling"></i></button><b></b>
+          <button id="snap" title="Snap 1 cm or 15 degrees"><i data-lucide="magnet"></i></button>
+        </div>
+        <div id="display" class="float">
+          <button id="top" title="Top view   2 or T">2D</button>
+          <button id="perspective" title="Perspective view   3">3D</button><b></b>
+          <button id="fly" title="Fly through the scene   Shift F"><i data-lucide="navigation"></i></button>
+          <button id="home" title="Frame map   Home"><i data-lucide="scan"></i></button>
+          <button id="grid" title="10 cm grid"><i data-lucide="grid-3x3"></i></button>
+          <button id="overlays" title="Collision overlay   C"><i data-lucide="shapes"></i></button>
+        </div>
+        <div id="viewlabel" class="float">PERSPECTIVE</div>
+        <div id="busy" hidden>
+          <div class="spin"></div>
+          <span>Opening scene</span>
+        </div>
+      </section>
+      <aside id="right">
+        <div class="cap">
+          INSPECTOR<button id="focus" title="Frame selection   F"><i data-lucide="focus"></i></button>
+        </div>
+        <div id="props"></div>
+        <div class="fill"></div>
+        <div class="summary">
+          <div class="cap">MAP BUDGET</div>
+          <div id="numbers"></div>
+        </div>
+      </aside>
+    </main>
+    <footer>
+      <em></em><span id="status">Ready</span>
+      <div class="fill"></div>
+      <span id="hints"></span>
+    </footer>
+    <script type="module" src="app.mjs"></script>
+  </body>
+</html>

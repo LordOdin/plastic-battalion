@@ -1,6 +1,6 @@
 use sdl3_sys::everything::{SDL_DelayPrecise, SDL_GetTicksNS};
 
-pub const MAX_FPS: u32 = 300;
+pub const DEFAULT_FPS_LIMIT: u32 = 0;
 
 pub struct Pace {
     interval: u64,

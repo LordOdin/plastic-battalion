@@ -1,8 +1,8 @@
 struct UiVarying
 {
-    float4 clip : SV_Position;
-    float2 at : PLACE;
-    nointerpolation float2 size : SIZE;
-    nointerpolation float4 data : DATA;
-    nointerpolation uint4 paint : PAINT;
+    float4 position : SV_Position;
+    float2 uv;
+    float4 colour;
+    float2 logical;
+    nointerpolation float4 bounds;
 };

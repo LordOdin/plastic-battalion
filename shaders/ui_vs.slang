@@ -1,18 +1,22 @@
 #include "common.slang"
 #include "ui_io.slang"
 
+struct UiPoint
+{
+    float x, y, u, v;
+    uint rgba;
+    int left, top, right, bottom;
+};
+
 [shader("vertex")]
 UiVarying vertex_main(uint id : SV_VulkanVertexID)
 {
-    Quad quad = ((Quad*)push.instances)[id / 6];
-    uint corner = id % 6 == 0 ? 0 : id % 6 == 1 ? 1 : id % 6 == 2 ? 2 : id % 6 == 3 ? 2 : id % 6 == 4 ? 1 : 3;
-    float2 way = float2(corner & 1, corner >> 1);
-    float grow = quad.kind == 2 ? quad.data.z + 1.0 : 0.0;
+    UiPoint p = ((UiPoint*)push.instances)[id];
     UiVarying o;
-    o.at = lerp(float2(-grow), quad.size + grow, way);
-    o.size = quad.size;
-    o.data = quad.data;
-    o.paint = uint4(quad.back, quad.edge, quad.kind);
-    o.clip = float4((quad.low + o.at) / push.globals.resolution * 2.0 - 1.0, 0.0, 1.0);
+    o.logical = float2(p.x, p.y);
+    o.position = float4(o.logical / push.size * 2.0 - 1.0, 0.0, 1.0);
+    o.uv = float2(p.u, p.v);
+    o.colour = float4(uint4(p.rgba, p.rgba >> 8, p.rgba >> 16, p.rgba >> 24) & 255) / 255.0;
+    o.bounds = float4(p.left, p.top, p.right, p.bottom);
     return o;
 }

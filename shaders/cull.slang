@@ -1,8 +1,12 @@
 #include "common.slang"
 
-static const uint FIGURES = 17;
+static const uint FIGURES = 52;
+static const uint DEFENSE = 43;
+static const uint SPECIALIST = 35;
+static const uint POOL = 24;
+static const uint CARGO = 20;
 static const uint TRUCK = 8;
-static const uint SHARD = 10;
+static const uint SHARD = 11;
 static const uint LEVELS = 4;
 static const uint BUCKET = 16384;
 static const uint FALLEN = 15;
@@ -26,7 +30,7 @@ void sort(uint slot, uint figure, float3 middle, float radius)
 {
     Globals* g = push.globals;
     Draw* draws = (Draw*)push.list;
-    uint* lists = (uint*)(push.list + 1024);
+    uint* lists = (uint*)(push.list + 4096);
     float3 to = middle - g.eye;
     float along = dot(to, g.forward);
     float3 right = normalize(g.right);
@@ -35,8 +39,10 @@ void sort(uint slot, uint figure, float3 middle, float radius)
         && abs(dot(to, right)) < along * g.side_slope + radius * sqrt(1.0 + g.side_slope * g.side_slope)
         && abs(dot(to, up)) < along * g.up_slope + radius * sqrt(1.0 + g.up_slope * g.up_slope);
     float size = g.resolution.y / (max(length(to), 1.0) * g.up_slope);
-    if (figure > SHARD)
+    if ((figure > SHARD && figure <= CARGO) || figure >= DEFENSE)
         size *= 2.6;
+    else if (figure > CARGO && figure < SPECIALIST)
+        size *= 1.8;
     uint level = size > 170.0 ? 0 : size > 62.0 ? 1 : size > 26.0 ? 2 : 3;
     if (seen)
     {
@@ -65,10 +71,20 @@ void piece(uint id)
         return;
     uint figure = item.kind & 255;
     item.kind = (item.kind >> 8 & 3) | (item.kind & 0xffff0000) | (figure > SHARD ? 24 : 8);
+    if ((figure > SHARD && figure < 18) || figure >= DEFENSE)
+        item.kind |= BUILDING;
     uint slot = push.globals.prop_count + BUCKET + id;
     push.instances[slot] = item;
-    if (figure > SHARD)
-        sort(slot, figure, item.position + float3(0, 5, 0), 12.0);
+    if (figure >= DEFENSE)
+        sort(slot, figure, item.position + float3(0, 2, 0), 6.0);
+    else if (figure == 31 || figure == 32) // Detached turret and tracks
+        sort(slot, figure, item.position, item.scale * 6.0);
+    else if (figure >= POOL)
+        sort(slot, figure, item.position, item.scale * (figure == 30 ? 1.8 : 1.2));
+    else if (figure == CARGO)
+        sort(slot, figure, item.position + float3(0, 0.5, 0), 1.4);
+    else if (figure > SHARD)
+        sort(slot, figure, item.position + float3(0, 5, 0), figure == 12 ? 22.0 : 12.0);
     else
         sort(slot, figure, item.position + rotate(item.rotation, float3(0, 3, 0)), 3.4);
 }
@@ -99,10 +115,18 @@ void main(uint id : SV_DispatchThreadID)
     float stride = lerp(float(u.stride & 0xffff), float(u.stride >> 16), t) / 2048.0;
     float gait = lerp(float(u.info & 255), float(u.info >> 8 & 255), t) / 255.0;
     uint army = u.info >> 16 & 127;
-    float kick = max(float(u.info >> 28) - t, 0.0) / 7.0;
+    // Codes 2..4 are ants, crickets and beetles. Recoil stores scale.
+    bool ant = figure >= 2 && figure <= 4 && (u.info >> 31) == 0;
+    uint detail = u.info >> 28 & 7;
+    float scale = ant ? exp2(float(detail)) : 1.0;
+    float kick = ant ? 0.0 : max(float(detail) - t, 0.0) / 7.0;
 
     float swing = sin(stride * 2.0 * PI);
     float hop = abs(swing);
+    if (ant && figure == 3)
+        hop *= 3.0;
+    if (ant && figure == 4)
+        swing *= 0.45;
     bool truck = figure >= TRUCK;
     if (truck)
     {
@@ -117,11 +141,18 @@ void main(uint id : SV_DispatchThreadID)
     float4 rock = multiply(spin(float3(0, 0, 1), lean), spin(float3(1, 0, 0), (truck ? 0.0 : 0.05 * gait) - 0.2 * kick));
     Instance item;
     item.position = position;
-    item.scale = 1.0;
+    item.scale = scale;
     item.rotation = multiply(turn, rock);
     float shade = 0.92 + 0.16 * hash(float2(id, 3.0));
     item.tint = (army == 0 ? float3(0.075, 0.17, 0.04) : float3(0.56, 0.36, 0.165)) * shade;
     item.kind = (u.info >> 23 & 1) * 2 | (truck ? 12 : 8);
     push.instances[slot] = item;
-    sort(slot, figure, position + float3(0, 2.4, 0), 3.2);
+    // Four-bit unit codes skip the pool and hose meshes between guns and medic.
+    bool armor = figure >= 11;
+    uint mesh = figure == 14 ? 28 : armor ? CARGO + 1 + (figure - 11) : figure;
+    if ((u.info >> 31) != 0)
+        mesh = SPECIALIST + figure;
+    if (ant)
+        mesh = FIGURES - 3 + (figure - 2);
+    sort(slot, mesh, position + float3(0, ant ? 1.1 * scale : 2.4, 0), armor ? 5.8 : 3.2 * scale);
 }

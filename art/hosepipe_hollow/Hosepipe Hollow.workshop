@@ -1,0 +1,861 @@
+{
+  "version": 1,
+  "name": "Hosepipe Hollow",
+  "assets": [
+    {
+      "file": "Hosepipe Hollow.blend",
+      "edits": {},
+      "copies": []
+    }
+  ],
+  "blocks": [
+    {
+      "name": "Creek bank",
+      "x": -2.18,
+      "z": 174.92,
+      "width": 53.7,
+      "depth": 10.24,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -4.768,
+      "z": 164.76,
+      "width": 51.34,
+      "depth": 10.24,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -10.342,
+      "z": 154.6,
+      "width": 46.26,
+      "depth": 10.24,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -16.764,
+      "z": 144.44,
+      "width": 42.94,
+      "depth": 10.24,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -17.582,
+      "z": 134.28,
+      "width": 42.2,
+      "depth": 10.24,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 19.6,
+      "z": 97.424,
+      "width": 45.6,
+      "depth": 10.84,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 15.246,
+      "z": 86.674,
+      "width": 41.36,
+      "depth": 10.84,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 6.638,
+      "z": 75.924,
+      "width": 46.06,
+      "depth": 10.84,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 0.952,
+      "z": 65.174,
+      "width": 51.68,
+      "depth": 10.84,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -1.554,
+      "z": 54.424,
+      "width": 50.16,
+      "depth": 10.84,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -5.774,
+      "z": 43.674,
+      "width": 46.74,
+      "depth": 10.84,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -13.434,
+      "z": 32.924,
+      "width": 44.14,
+      "depth": 10.84,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -18.888,
+      "z": 22.174,
+      "width": 43.62,
+      "depth": 10.84,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 18.878,
+      "z": -22.25,
+      "width": 43.58,
+      "depth": 10.98,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 13.266,
+      "z": -33.15,
+      "width": 43.98,
+      "depth": 10.98,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 5.556,
+      "z": -44.05,
+      "width": 46.96,
+      "depth": 10.98,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 1.432,
+      "z": -54.95,
+      "width": 50.44,
+      "depth": 10.98,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -1.178,
+      "z": -65.85,
+      "width": 51.62,
+      "depth": 10.98,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -7.254,
+      "z": -76.75,
+      "width": 45.76,
+      "depth": 10.98,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -15.95,
+      "z": -87.65,
+      "width": 40.66,
+      "depth": 10.98,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": -19.48,
+      "z": -98.55,
+      "width": 45.76,
+      "depth": 10.98,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 17.112,
+      "z": -133.2,
+      "width": 42.92,
+      "depth": 10.48,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 17.136,
+      "z": -143.6,
+      "width": 42.46,
+      "depth": 10.48,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 10.752,
+      "z": -154,
+      "width": 45.28,
+      "depth": 10.48,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 4.908,
+      "z": -164.4,
+      "width": 51.28,
+      "depth": 10.48,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Creek bank",
+      "x": 2.204,
+      "z": -174.8,
+      "width": 53.78,
+      "depth": 10.48,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Bridge rail",
+      "x": 0,
+      "z": 18,
+      "width": 74,
+      "depth": 2.2,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Bridge rail",
+      "x": 0,
+      "z": -18,
+      "width": 74,
+      "depth": 2.2,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Bridge rail",
+      "x": 0,
+      "z": -103.0,
+      "width": 74,
+      "depth": 2.2,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Bridge rail",
+      "x": 0,
+      "z": -129.0,
+      "width": 74,
+      "depth": 2.2,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Yard prop",
+      "x": -132,
+      "z": 54,
+      "width": 43.2,
+      "depth": 43.2,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Yard prop",
+      "x": 128,
+      "z": -54,
+      "width": 41.2,
+      "depth": 41.2,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Yard prop",
+      "x": -226,
+      "z": -118,
+      "width": 54.8,
+      "depth": 54.8,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Yard prop",
+      "x": 230,
+      "z": 112,
+      "width": 54.4,
+      "depth": 54.4,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Salvage",
+      "x": -120,
+      "z": -68,
+      "width": 28,
+      "depth": 20,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Salvage",
+      "x": 120,
+      "z": 60,
+      "width": 28,
+      "depth": 20,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Salvage",
+      "x": -58,
+      "z": -50,
+      "width": 28,
+      "depth": 20,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Salvage",
+      "x": 58,
+      "z": 42,
+      "width": 28,
+      "depth": 20,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": -132,
+      "z": 15.006,
+      "width": 27.2,
+      "depth": 4.2,
+      "angle": 0.18,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": -66,
+      "z": -15.914,
+      "width": 20.6,
+      "depth": 4.2,
+      "angle": 0.12,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": -156,
+      "z": -88,
+      "width": 20.6,
+      "depth": 4.2,
+      "angle": 0.64,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": -210,
+      "z": 37.0,
+      "width": 27.2,
+      "depth": 4.2,
+      "angle": 0.14,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": -206,
+      "z": 46,
+      "width": 20.6,
+      "depth": 4.2,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": -64,
+      "z": 102,
+      "width": 20.6,
+      "depth": 4.2,
+      "angle": 0.16,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": 132,
+      "z": -15.006,
+      "width": 27.2,
+      "depth": 4.2,
+      "angle": 0.18,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": 66,
+      "z": 15.914,
+      "width": 20.6,
+      "depth": 4.2,
+      "angle": 0.12,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": 156,
+      "z": 88,
+      "width": 20.6,
+      "depth": 4.2,
+      "angle": 0.64,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": 210,
+      "z": 37.0,
+      "width": 27.2,
+      "depth": 4.2,
+      "angle": -0.14,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": 206,
+      "z": 46,
+      "width": 20.6,
+      "depth": 4.2,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Sandbags",
+      "x": 64,
+      "z": -102,
+      "width": 20.6,
+      "depth": 4.2,
+      "angle": 0.16,
+      "shape": "rect"
+    },
+    {
+      "name": "Rockery",
+      "x": -68,
+      "z": 58,
+      "width": 22,
+      "depth": 22,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": -102,
+      "z": -36,
+      "width": 20,
+      "depth": 20,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": -148,
+      "z": 76,
+      "width": 24,
+      "depth": 24,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": -160,
+      "z": -44,
+      "width": 20,
+      "depth": 20,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": -234,
+      "z": 70,
+      "width": 20,
+      "depth": 20,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": -228,
+      "z": -58,
+      "width": 20,
+      "depth": 20,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": -48,
+      "z": 28,
+      "width": 17.2,
+      "depth": 17.2,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": -54,
+      "z": -32,
+      "width": 20,
+      "depth": 20,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Tall fescue",
+      "x": 0,
+      "z": 162,
+      "width": 600,
+      "depth": 36,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Lawn edge",
+      "x": -288,
+      "z": 0,
+      "width": 24,
+      "depth": 304,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Rockery",
+      "x": 68,
+      "z": -58,
+      "width": 22,
+      "depth": 22,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": 102,
+      "z": 36,
+      "width": 20,
+      "depth": 20,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": 148,
+      "z": -76,
+      "width": 24,
+      "depth": 24,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": 160,
+      "z": 44,
+      "width": 20,
+      "depth": 20,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": 234,
+      "z": -70,
+      "width": 20,
+      "depth": 20,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": 228,
+      "z": 58,
+      "width": 20,
+      "depth": 20,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": 48,
+      "z": -28,
+      "width": 17.2,
+      "depth": 17.2,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Rockery",
+      "x": 54,
+      "z": 32,
+      "width": 20,
+      "depth": 20,
+      "angle": 0,
+      "shape": "circle"
+    },
+    {
+      "name": "Tall fescue",
+      "x": 0,
+      "z": -162,
+      "width": 600,
+      "depth": 36,
+      "angle": 0,
+      "shape": "rect"
+    },
+    {
+      "name": "Lawn edge",
+      "x": 288,
+      "z": 0,
+      "width": 24,
+      "depth": 304,
+      "angle": 0,
+      "shape": "rect"
+    }
+  ],
+  "markers": [
+    {
+      "name": "Green HQ",
+      "x": -240,
+      "z": 6,
+      "type": "green"
+    },
+    {
+      "name": "Tan HQ",
+      "x": 238,
+      "z": 0,
+      "type": "tan"
+    },
+    {
+      "name": "Timber ford",
+      "x": 0,
+      "z": -116
+    },
+    {
+      "name": "Red truss",
+      "x": 0,
+      "z": 0
+    },
+    {
+      "name": "Ruler ford",
+      "x": 0,
+      "z": 116
+    },
+    {
+      "name": "Plastic 1",
+      "type": "pile",
+      "x": -258,
+      "z": -42
+    },
+    {
+      "name": "Plastic 2",
+      "type": "pile",
+      "x": 258,
+      "z": 42
+    },
+    {
+      "name": "Plastic 3",
+      "type": "pile",
+      "x": -260,
+      "z": 42
+    },
+    {
+      "name": "Plastic 4",
+      "type": "pile",
+      "x": 260,
+      "z": -42
+    },
+    {
+      "name": "Plastic 5",
+      "type": "pile",
+      "x": -148,
+      "z": 116
+    },
+    {
+      "name": "Plastic 6",
+      "type": "pile",
+      "x": 148,
+      "z": -116
+    },
+    {
+      "name": "Plastic 7",
+      "type": "pile",
+      "x": -140,
+      "z": -114
+    },
+    {
+      "name": "Plastic 8",
+      "type": "pile",
+      "x": 140,
+      "z": 114
+    }
+  ],
+  "areas": [
+    {
+      "type": "walk",
+      "name": "Lawn perimeter",
+      "points": [
+        [
+          -280,
+          -68
+        ],
+        [
+          -212,
+          -142
+        ],
+        [
+          212,
+          -142
+        ],
+        [
+          280,
+          -68
+        ],
+        [
+          280,
+          68
+        ],
+        [
+          212,
+          142
+        ],
+        [
+          -212,
+          142
+        ],
+        [
+          -280,
+          68
+        ]
+      ]
+    },
+    {
+      "type": "cut",
+      "name": "Clover west",
+      "points": [
+        [
+          -110,
+          -32
+        ],
+        [
+          -146,
+          -34
+        ],
+        [
+          -160,
+          -56
+        ],
+        [
+          -134,
+          -86
+        ],
+        [
+          -106,
+          -74
+        ]
+      ],
+      "cost": 25
+    },
+    {
+      "type": "danger",
+      "name": "Open approach west",
+      "points": [
+        [
+          -36,
+          14
+        ],
+        [
+          -76,
+          16
+        ],
+        [
+          -80,
+          -16
+        ],
+        [
+          -36,
+          -16
+        ]
+      ],
+      "cost": 25
+    },
+    {
+      "type": "cut",
+      "name": "Clover east",
+      "points": [
+        [
+          110,
+          32
+        ],
+        [
+          146,
+          34
+        ],
+        [
+          160,
+          56
+        ],
+        [
+          134,
+          86
+        ],
+        [
+          106,
+          74
+        ]
+      ],
+      "cost": 25
+    },
+    {
+      "type": "danger",
+      "name": "Open approach east",
+      "points": [
+        [
+          36,
+          -14
+        ],
+        [
+          76,
+          -16
+        ],
+        [
+          80,
+          16
+        ],
+        [
+          36,
+          16
+        ]
+      ],
+      "cost": 25
+    }
+  ],
+  "mapScale": 2
+}

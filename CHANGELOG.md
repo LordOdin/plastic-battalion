@@ -2,25 +2,6 @@
 
 What changed in each version of Plastic Battalion, newest first.
 
-## 0.4.0-pre-alpha (not released yet)
-
-### Added
-
-- A new look for everything on the screen, like army equipment: riveted steel cases with worn olive paint, stencilled labels, and ammo boxes for the build buttons.
-- Smooth lettering, at any size.
-- Buttons light up under the mouse and sink when pressed.
-- The building you choose shows its name and health.
-- The size of the buttons and lettering follows the size of the window.
-- Choose your own keys: press K, or click "change keys". Every action can have two keys, and you are warned when a key is used twice. A match against the computer waits while you do it.
-- Your keys are kept in a plain text file, `keys.txt`, which you can edit or share.
-- The buttons, hints and messages show the keys you chose.
-
-### Changed
-
-- The screen is now drawn from a layout file and a style sheet, like a web page. This is the groundwork for making your own.
-- The background blur is gone, and F4 with it. Everything in view is always sharp.
-- The stats are laid out in columns and update four times a second, so they can be read.
-
 ## 0.3.0-pre-alpha (2026-12-23)
 
 ### Added
