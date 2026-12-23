@@ -19,6 +19,14 @@ fn sculpt(name: &str, model: &dyn mesher::Model, cell: f32, targets: &[usize], f
     if wanted.iter().any(|w| w == "only") && !wanted.iter().any(|w| w == name) {
         return;
     }
+    // These assets ship with poses.bin from upstream c610f79. The legacy
+    // sculptors have no bone weights and would also bake the turret into the hull.
+    let base = name.split('_').next().unwrap_or(name);
+    if matches!(base, "rifleman" | "charger" | "grenadier" | "rpg" | "gunner" | "sniper" | "mortar"
+        | "tank" | "turret" | "track" | "grenade" | "bomb" | "rocket" | "shard" | "flag") {
+        println!("Keeping imported {name}.mesh");
+        return;
+    }
     let start = Instant::now();
     let thickness = match name {
         "bomb" | "grenade" | "puff" | "rocket" | "turret" | "track" => effects::thickness,

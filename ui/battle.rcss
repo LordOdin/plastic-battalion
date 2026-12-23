@@ -186,6 +186,10 @@ span, img { display: inline-block; }
 .terrain { width: 240px; height: 144px; position: relative; overflow: hidden; background-color: #10211d; }
 .legend { width: 218px; font-size: 26px; line-height: 33px; }
 .resources { color: #54dfff; }
+.difficulty { margin-top: 9px; margin-bottom: 2px; }
+.difficulty .key { width: 124px; height: 57px; font-size: 23px; line-height: 22px; padding-top: 3px; }
+.difficulty span { font-size: 19px; color: #d0e2ab; }
+.difficulty .active span { color: #ffe06a; }
 .mapname div { max-width: 325px; overflow: hidden; white-space: nowrap; }
 .choice.selected { border-color: #ffcc36; background-color: #192824; color: #ffdf4c; }
 .choice.selected span { color: #ffdf4c; }

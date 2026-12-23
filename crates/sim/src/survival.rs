@@ -2,6 +2,23 @@
 use super::*;
 
 const MILESTONE: u32 = 10;
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Difficulty {
+    #[default]
+    Easy,
+    Medium,
+    Hard,
+    Impossible,
+}
+
+impl Difficulty {
+    pub const ALL: [Self; 4] = [Self::Easy, Self::Medium, Self::Hard, Self::Impossible];
+
+    pub fn multiplier(self) -> usize { 1 << self as usize }
+}
+
 // A boss beetle can roll 540 HP x 5, before level scaling.
 const MAX_LEVEL: u8 = 19;
 
@@ -64,6 +81,7 @@ pub struct Swarm {
     pub units: Vec<Rank>,
     reserves: [Account; 4],
     pub players: u8,
+    pub difficulty: Difficulty,
     pub wave: u32,
     pub size: usize,
     pub wait: u32,
@@ -71,6 +89,23 @@ pub struct Swarm {
 }
 
 impl Swarm {
+    fn wave_size(&self) -> usize {
+        // Round the original Easy wave first. Halving a scaled odd wave
+        // directly would permanently lose part of the multiplier.
+        let factor = self.difficulty.multiplier();
+        let previous = self.size / factor;
+        let growth = self.players as usize + 1;
+        let nests = self.arena.nests.len();
+        let easy = if self.wave < MILESTONE {
+            (self.wave as usize * growth).div_ceil(2) * nests
+        } else if self.wave.is_multiple_of(MILESTONE) {
+            previous.div_ceil(2)
+        } else {
+            previous + growth * nests / 2
+        };
+        easy * factor
+    }
+
     pub fn squad(&self, slot: u8) -> std::ops::Range<u16> {
         let first = self.players as u16 + slot as u16 * SQUAD as u16;
         first..first + SQUAD as u16
@@ -118,6 +153,7 @@ impl Board {
 
 impl Swarm {
     pub(super) fn tally(&self, add: &mut impl FnMut(i32)) {
+        add(self.difficulty as i32);
         for a in self.reserves {
             add(a.plastic);
             add(a.builder.unwrap_or(ALONE) as i32);
@@ -137,13 +173,13 @@ impl Swarm {
 }
 
 impl World {
-    pub fn survival(obstacles: &[Obstacle], piles: &[[i32; 2]], arena: Arena, players: u8, seed: u64, size: MapSize) -> World {
+    pub fn survival(obstacles: &[Obstacle], piles: &[[i32; 2]], arena: Arena, players: u8, seed: u64, size: MapSize, difficulty: Difficulty) -> World {
         assert!((1..=4).contains(&players));
         let mut w = World::new_sized(0, obstacles, seed, Rules { roam: [false; 2], fight: true }, size);
         w.based = true;
         w.base.fixed = obstacles.to_vec();
         let board = &mut w.base.board;
-        board.swarm = Some(Swarm { player: 0, units: vec![], reserves: [Account::default(); 4], players, wave: 0, size: 0, wait: 30 * TICKS_PER_SECOND, arena });
+        board.swarm = Some(Swarm { player: 0, units: vec![], reserves: [Account::default(); 4], players, difficulty, wave: 0, size: 0, wait: 30 * TICKS_PER_SECOND, arena });
         for slot in 0..players { board.credit(slot, 1000); }
         board.piles.extend(piles.iter().map(|&at| Pile { at, amount: HEAP, full: HEAP, scrap: false, mix: [0; 2] }));
         let make = Make::Quarters;
@@ -186,16 +222,8 @@ impl World {
         swarm.wave += 1;
         let wave = swarm.wave;
         let nests = swarm.arena.nests;
-        let players = swarm.players as usize;
         let previous = swarm.size;
-        let next = if wave < MILESTONE {
-            // Preserve the original opening sizes and player scaling.
-            (wave as usize * (players + 1)).div_ceil(2) * nests.len()
-        } else if wave.is_multiple_of(MILESTONE) {
-            previous.div_ceil(2)
-        } else {
-            previous + (players + 1) * nests.len() / 2
-        };
+        let next = swarm.wave_size();
         let levels = self.next_brood(previous, next);
         let mut cursor = 0;
         for (index, nest) in nests.into_iter().enumerate() {
@@ -207,7 +235,8 @@ impl World {
             let facing = unit(-nest[0] as i64, -nest[1] as i64);
             let width = (group as u32 - 1).isqrt() as i32 + 1;
             for j in 0..group {
-                let offset = |n| (2 * n + 1 - width) * 2 * ONE;
+                // Keep big hordes at the nest instead of spawning on adjacent trails.
+                let offset = |n: i32| (2 * n + 1 - width) * (2 * ONE).min(14 * ONE / (width - 1).max(1));
                 let mut jitter = || self.chance(ONE as u64 * 2 + 1) as i32 - ONE;
                 let at = [nest[0] + offset(j % width) + jitter(), nest[1] + offset(j / width) + jitter()];
                 if let Some(i) = self.spawn_ant(cursor, at, facing, levels[cursor]) {
@@ -299,6 +328,7 @@ impl World {
             self.rest[i] = true;
             self.rest_next[i] = true;
             self.kick[i] = 0;
+            self.motion[i] = Default::default();
             self.glued[i] = 0;
             self.reload[i] = (i * 13 % 30) as u8;
             self.target[i] = ALONE;
@@ -336,7 +366,79 @@ mod tests {
             nests: [[-100,-60], [-100,0], [-100,60], [0,70], [100,60], [100,0], [100,-60], [0,-70]]
                 .map(|p| p.map(|v| v * ONE)),
         };
-        World::survival(&[], &[], layout, 1, seed, MapSize::Standard)
+        World::survival(&[], &[], layout, 1, seed, MapSize::Standard, Difficulty::Easy)
+    }
+
+    #[test]
+    fn difficulty_multiplies_easy_after_every_reset_for_all_party_sizes() {
+        let mut w = arena(130);
+        let s = w.base.board.swarm.as_mut().unwrap();
+        for players in 1..=4 {
+            s.players = players;
+            let mut easy = 0usize;
+            for wave in 1..=100 {
+                s.wave = wave;
+                let previous = easy;
+                easy = if wave < 10 {
+                    (wave as usize * (players as usize + 1)).div_ceil(2) * 8
+                } else if wave % 10 == 0 {
+                    previous.div_ceil(2)
+                } else {
+                    previous + (players as usize + 1) * 4
+                };
+                for (difficulty, factor) in Difficulty::ALL.into_iter().zip([1,2,4,8]) {
+                    s.difficulty = difficulty;
+                    s.size = previous * factor;
+                    assert_eq!(s.wave_size(), easy * factor, "{players} players, wave {wave}, {difficulty:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn impossible_four_player_peak_spawns_and_halves() {
+        let layout = arena(77).board().swarm.as_ref().unwrap().arena;
+        let mut w = World::survival(&[], &[], layout, 4, 77, MapSize::Standard, Difficulty::Impossible);
+        let swarm = w.base.board.swarm.as_mut().unwrap();
+        swarm.wave = 8;
+        swarm.wait = 1;
+        w.step(&[]);
+        assert_eq!(w.board().count, [52, 1472]);
+        for &i in &w.base.ant_slots {
+            assert!(layout.nests.iter().any(|[x,z]| {
+                let [a,b] = w.position[i];
+                (a-x).abs().max((b-z).abs()) <= 18*ONE
+            }));
+            w.hits.push(Hit { due: w.tick + 1, to: i as u16, from: 1, harm: 100_000 });
+        }
+        w.step(&[]);
+        assert_eq!(w.board().count, [52, 0]);
+        w.base.board.swarm.as_mut().unwrap().wait = 1;
+        w.step(&[]);
+        assert_eq!(w.board().count, [52, 736]);
+        assert_eq!(w.len(), 52 + 1472);
+    }
+
+    #[test]
+    fn difficulty_changes_the_swarm_only() {
+        let layout = arena(77).board().swarm.as_ref().unwrap().arena;
+        for (level, count) in Difficulty::ALL.into_iter().zip([8,16,32,64]) {
+            let mut w = World::survival(&[], &[], layout, 1, 77, MapSize::Standard, level);
+            let prep = w.board().swarm.as_ref().unwrap().wait;
+            assert_eq!(prep, 30 * TICKS_PER_SECOND);
+            w.base.board.swarm.as_mut().unwrap().wait = 1;
+            w.step(&[]);
+            assert_eq!(w.board().count, [13, count]);
+            assert_eq!(w.board().plastic[0], 1000);
+            assert_eq!(w.board().swarm.as_ref().unwrap().size, count);
+            for &i in &w.base.ant_slots {
+                w.hits.push(Hit { due:w.tick+1, to:i as u16, from:1, harm:100_000 });
+            }
+            w.step(&[]);
+            assert_eq!(w.board().count, [13,0]);
+            assert_eq!(w.board().plastic[0], 1100);
+            assert_eq!(w.board().swarm.as_ref().unwrap().wait, 20 * TICKS_PER_SECOND);
+        }
     }
 
     #[test]
@@ -557,7 +659,7 @@ mod tests {
     #[test]
     fn players_cannot_spend_or_command_each_others_assets() {
         let layout = arena(45).board().swarm.as_ref().unwrap().arena;
-        let mut w = World::survival(&[], &[], layout, 2, 45, MapSize::Standard);
+        let mut w = World::survival(&[], &[], layout, 2, 45, MapSize::Standard, Difficulty::Easy);
         let order = |army, unit, act| Order { army, units: vec![unit], act };
         let build = Act::Build { make: Make::Tower as u8, x: 24 * ONE, z: 24 * ONE };
         w.step(&[order(0,1,build.clone()),order(1,0,build.clone())]);

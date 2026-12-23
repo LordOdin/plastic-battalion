@@ -17,6 +17,7 @@ pub struct Input {
     pub vsync: bool,
     pub mute: bool,
     pub mute_narrator: bool,
+    pub mute_music: bool,
     pub volume: i32,
     pub ui_click: bool,
     pub blur: bool,

@@ -1,4 +1,4 @@
-//! Fire, smoke, splash and impact debris from upstream main be5ab9a0.
+//! Fire, smoke, splash, damage and impact debris.
 use super::*;
 use crate::scene::{BLOB, PUFF};
 use melting::MELT;
@@ -18,6 +18,26 @@ pub(super) struct Puff {
 }
 
 impl Effects {
+    // Completed sites can reuse the upper word of the assembly cursor for the
+    // scorch height. Leave each brick intact, even at the worst damage stage.
+    pub(super) fn damage_effects(&mut self, s: &sim::Site, dt: f32) -> u32 {
+        let part = s.health as f32 / s.max_health() as f32;
+        if part >= 0.75 { return 0; }
+        let stage = if part >= 0.5 { 1 } else if part >= 0.25 { 2 } else { 3 };
+        let high = TALL[s.make as usize];
+        let half = s.make.plan().half.map(|v| v as f32 / ONE as f32);
+        let width = if s.make == sim::Make::Tower { 15 } else { (((half[0] + half[1]) * 0.5) as u32).min(14) };
+        let rate = [0.0, 0.0, 7.0, 16.0][stage as usize];
+        if dt > 0.0 && rate > 0.0 && self.chance().abs() < rate * dt {
+            let [x, z] = s.at.map(|v| v as f32 / ONE as f32);
+            let side = [self.chance(), self.chance()].map(|v| if v < 0.0 { -0.5 } else { 0.5 });
+            let at = vec3(x + side[0] * half[0], high * 0.9, z + side[1] * half[1]);
+            let (drift, wide, life) = (self.scatter(1.6), 1.1 + 0.4 * self.chance(), 1.7 + 0.5 * self.chance());
+            self.puff(at, vec3(3.0, 9.0, 1.0) + drift, wide, life, if stage == 3 { 1.0 } else { 0.0 }, vec3(0.05, 0.05, 0.05));
+        }
+        stage << 10 | width << 12 | (((high + 0.5) * 100.0) as u32) << 16
+    }
+
     // Anchor the rising puffs to simulation time so they also pause with the tower.
     pub(super) fn refit_smoke(&mut self, at: Vec3, ticks: f32) {
         for i in 0..16 {
@@ -285,4 +305,26 @@ fn projectiles_sound_and_debris_follow_combat_events() {
     fx.clear(&[]);
     fx.stand(&battle, None, None);
     assert!(fx.fixtures.is_empty() && fx.noises.is_empty() && fx.pieces.is_empty());
+}
+
+#[test]
+fn tank_turret_and_specialist_parts_use_their_own_meshes() {
+    let mut battle = Battle::new(2, &[], 0, crate::GAME, 1, None);
+    let mut fx = Effects::new(&[]);
+    battle.based = true;
+    battle.units[0].figure = 12;
+    battle.units[0].gun = [[0, ONE as i16]; 2];
+    fx.stand(&battle, None, None);
+    let turret = fx.fixtures.iter().find(|f| f.kind & 255 == crate::scene::TURRET as u32).unwrap();
+    assert!(turret.rotation.rotate(vec3(0., 0., 1.)).z > 0.99);
+    battle.units[0].figure = sim::FALLEN;
+    fx.stand(&battle, None, None);
+    assert!(!fx.fixtures.iter().any(|f| f.kind & 255 == crate::scene::TURRET as u32));
+    for (i, kind) in [Kind::Grenadier, Kind::Rpg, Kind::MachineGunner, Kind::Sniper, Kind::Mortar].into_iter().enumerate() {
+        fx.clear(&[]);
+        fx.take(Event::Fall { unit: 0, by: 1, kind, blast: None }, &battle);
+        for j in 0..3 {
+            assert_eq!(fx.pieces[j].kind as usize, crate::scene::SPECIALIST_PARTS + 3 * i + j);
+        }
+    }
 }

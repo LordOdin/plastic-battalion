@@ -8,7 +8,7 @@ mod infantry;
 pub use infantry::{FIELD_MEDIC_HEAL, FIELD_MEDIC_RANGE, SERGEANT_RANGE, GRENADE_RADIUS};
 pub use artillery::BLAST_RADIUS;
 
-pub use base::{Arena, Swarm, Board, CAP, Kind, LOAD, MERGE, SCRAP, Make, Pile, QUEUE, SITE, Site, TowerWeapon, fits, walk, wall_plan, WallPlan};
+pub use base::{Arena, Difficulty, Swarm, Board, CAP, Kind, LOAD, MERGE, SCRAP, Make, Pile, QUEUE, SITE, Site, TowerWeapon, fits, walk, wall_plan, WallPlan};
 use base::Base;
 pub use base::blocks;
 use field::{Field, Ground};
@@ -154,6 +154,64 @@ pub struct UnitView {
     pub gait: [u8; 2],
     pub army: u8,
     pub figure: u8,
+    pub ready: [u8; 2],
+    pub act: [u8; 2],
+    pub gun: [[i16; 2]; 2],
+}
+
+// Visual history only. Never used for targeting, damage or lockstep checksums.
+#[derive(Clone, Copy, Default)]
+struct Motion {
+    wary: u8,
+    ready: [u8; 2],
+    act: [u8; 2],
+    gun: [[i16; 2]; 2],
+}
+
+impl Motion {
+    fn turn_gun(&mut self, hull: [i32; 2], aim: [i32; 2]) {
+        let start = if self.gun[1] == [0, 0] { hull } else { self.gun[1].map(i32::from) };
+        let to = if start[0] * aim[0] + start[1] * aim[1] < -900 * ONE {
+            [-start[1], start[0]]
+        } else { aim };
+        let end = unit((start[0] * 2 + to[0]) as i64, (start[1] * 2 + to[1]) as i64);
+        self.gun = [start, end].map(|p| p.map(|v| v as i16));
+    }
+
+    fn drill(&mut self, kind: Kind, armed: bool, firing: bool, reload: u8) {
+        // The action clip in poses.bin has 8 ticks of windup and 60 of follow-through.
+        const WINDUP: u8 = 8;
+        const END: u8 = 68;
+        self.wary = if armed || firing { 80 } else { self.wary.saturating_sub(1) };
+        let was = self.ready[1];
+        self.ready = [was, if self.wary > 0 { was.saturating_add(75) } else { was.saturating_sub(16) }];
+        let action = if firing {
+            WINDUP
+        } else if armed && reload < WINDUP && matches!(kind, Kind::Mortar | Kind::Grenadier | Kind::Rpg) {
+            WINDUP - reload
+        } else if self.act[1] >= WINDUP && self.act[1] + 1 < END {
+            self.act[1] + 1
+        } else { 0 };
+        self.act = [self.act[1], action];
+    }
+}
+
+// The GPU reads the last twelve bytes as three packed words.
+const _: () = assert!(size_of::<UnitView>() == 44 && std::mem::offset_of!(UnitView, ready) == 32);
+
+#[test]
+fn attack_clip_tracks_launch_and_returns_to_idle() {
+    let mut m = Motion::default();
+    for left in (1..=8).rev() {
+        m.drill(Kind::Grenadier, true, false, left);
+    }
+    m.drill(Kind::Grenadier, true, true, 50);
+    assert_eq!(m.ready, [255; 2]);
+    assert_eq!(m.act, [7, 8]);
+    m.drill(Kind::Grenadier, false, false, 49);
+    assert_eq!(m.act, [8, 9]);
+    for _ in 0..100 { m.drill(Kind::Grenadier, false, false, 0); }
+    assert_eq!((m.ready, m.act), ([0; 2], [0; 2]));
 }
 
 struct Squad {
@@ -199,6 +257,7 @@ pub struct World {
     target: Vec<u16>,
     reload: Vec<u8>,
     kick: Vec<u8>,
+    motion: Vec<Motion>,
     glued: Vec<u8>,
     kind: Vec<Kind>,
     based: bool,
@@ -265,6 +324,7 @@ impl World {
             target: vec![ALONE; count],
             reload: (0..count).map(|i| (i * 13 % 30) as u8).collect(),
             kick: vec![0; count],
+            motion: vec![Motion::default(); count],
             glued: vec![0; count],
             kind: vec![Kind::Soldier; count],
             based: false,
@@ -1159,6 +1219,15 @@ impl World {
             let turned = unit((was[0] * 3 + bend[0]) as i64, (was[1] * 3 + bend[1]) as i64);
             self.facing[i] = if turned == [0, 0] { was } else { turned };
 
+            if self.kind[i] == Kind::Tank {
+                let aim = self.aimed(&self.previous, here, foe).map(|p|
+                    unit((p[0] - here[0]) as i64, (p[1] - here[1]) as i64)
+                ).filter(|v| *v != [0, 0]).unwrap_or(self.facing[i]);
+                self.motion[i].turn_gun(was, aim);
+            } else if !ant && self.kind[i].infantry() {
+                self.motion[i].drill(self.kind[i], foe != ALONE, self.kick[i] == KICK, self.reload[i]);
+            }
+
             let s = self.stride[i][1];
             self.stride[i] = [s & 2047, (s & 2047) + travelled.min(500)];
             let g = self.gait[i][1];
@@ -1180,6 +1249,9 @@ impl World {
             stride: self.stride[i].map(|v| v as u16),
             gait: self.gait[i].map(|v| v as u8),
             army: self.army_of[i],
+            ready: self.motion[i].ready,
+            act: self.motion[i].act,
+            gun: self.motion[i].gun,
             figure: match self.kind[i] {
                 _ if !self.alive[i] => FALLEN,
                 // Species use codes 2..4. Keep bodies within the trail width

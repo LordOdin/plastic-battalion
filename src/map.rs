@@ -248,7 +248,7 @@ mod tests {
         let layout = scene.setup.unwrap();
         let arena = layout.survival.unwrap();
         for players in 1..=4 {
-            let mut w = sim::World::survival(&scene.obstacles, &layout.piles, arena, players, 77, layout.size);
+            let mut w = sim::World::survival(&scene.obstacles, &layout.piles, arena, players, 77, layout.size, sim::Difficulty::Easy);
             assert!(w.board().sites[0].ready());
             assert_eq!(w.board().count, [players as usize * 13, 0]);
             for p in w.positions() { assert!(p.iter().all(|v| v.abs() < 35 * ONE)); }
@@ -287,7 +287,7 @@ mod tests {
         let (scene, _) = parse(&bytes).unwrap();
         let layout = scene.setup.unwrap();
         for (players, seed) in [(1,77), (4,77), (4,181), (4,450)] {
-            let mut w = sim::World::survival(&scene.obstacles, &layout.piles, layout.survival.unwrap(), players, seed, layout.size);
+            let mut w = sim::World::survival(&scene.obstacles, &layout.piles, layout.survival.unwrap(), players, seed, layout.size, sim::Difficulty::Easy);
             let mut orders = Vec::new();
             for [x, z] in [[23,-23], [-23,-23], [-23,23], [23,23], [32,0], [0,-32], [-32,0], [0,32]] {
                 orders.push(sim::Order { army: 0, units: vec![0], act: sim::Act::Build {

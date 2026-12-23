@@ -192,7 +192,8 @@ fn run() -> Result<(), String> {
     let loaded = started.elapsed().as_secs_f32() * 1000.0;
     let scenes = [scene::Scene::arena(), scene::Scene::tabletop()];
     let mut scene = custom_scene.as_ref().unwrap_or(&scenes[(o.crowd > 0) as usize]);
-    let mut battle = Battle::start(o.crowd, &scene.obstacles, 0, GAME, battle::SEED, None, scene.setup.as_ref());
+    let mut difficulty = sim::Difficulty::Easy;
+    let mut battle = Battle::start(o.crowd, &scene.obstacles, 0, GAME, battle::SEED, None, scene.setup.as_ref(), difficulty);
     battle.skip(o.skip);
     let mut armies = o.crowd;
     let mut benchmark: Option<(Benchmark, Pose, bool, usize)> = None;
@@ -201,7 +202,7 @@ fn run() -> Result<(), String> {
     let mut address = String::new();
     if let Some(private) = o.host {
         let address = if private { "127.0.0.1".into() } else { net::own_address() };
-        lobby = Lobby::Host(net::Host::new(net::Match { count: o.crowd as u32, seed: battle::SEED }, private, o.map.as_deref().map(std::path::Path::new))?, address);
+        lobby = Lobby::Host(net::Host::new(net::Match { count: o.crowd as u32, seed: battle::SEED, difficulty }, private, o.map.as_deref().map(std::path::Path::new))?, address);
     }
     if let Some(to) = &o.join {
         lobby = Lobby::Joining(net::join(to, VERSION));
@@ -254,6 +255,7 @@ fn run() -> Result<(), String> {
                 Ok(selected) => {
                     custom_scene = selected;
                     scene = custom_scene.as_ref().unwrap_or(&scenes[0]);
+                    difficulty = ui.skirmish.difficulty;
                     ui.skirmish.active = ui.skirmish.path().map(ToOwned::to_owned);
                     ui.resume();
                     input.restart = Some(0);
@@ -266,6 +268,7 @@ fn run() -> Result<(), String> {
             if input.mute { audio.silence(); } else { audio.change(input.volume); }
             notice = (audio.says(), 2.);
         }
+        if input.mute_music { audio.toggle_music(); }
         if input.mute_narrator && !matches!(lobby, Lobby::Typing(_)) {
             audio.toggle_narrator();
             notice = (if audio.narrator_muted { "Narrator off" } else { "Narrator on" }.into(), 2.);
@@ -309,7 +312,7 @@ fn run() -> Result<(), String> {
             input.again = false;
         } else if benchmark.is_none() && battle.link.is_none() && !busy {
             if input.host {
-                match net::Host::new(net::Match { count: ui.host_size.unwrap_or(armies) as u32, seed: battle::SEED ^ started.elapsed().as_nanos() as u64 }, false, ui.host_map.as_deref()) {
+                match net::Host::new(net::Match { count: ui.host_size.unwrap_or(armies) as u32, seed: battle::SEED ^ started.elapsed().as_nanos() as u64, difficulty: ui.host_difficulty }, false, ui.host_map.as_deref()) {
                     Ok(host) => lobby = Lobby::Host(host, net::own_address()),
                     Err(e) => lobby = Lobby::Error(e),
                 }
@@ -362,12 +365,13 @@ fn run() -> Result<(), String> {
             }
             ui.skirmish.active = if link.side == 0 { ui.host_map.clone() } else { None };
             armies = game.count as usize;
+            difficulty = game.difficulty;
             scene = custom_scene.as_ref().unwrap_or(&scenes[(armies > 0) as usize]);
             ui.resume();
             command.forget();
             audio.reset();
             effects.clear(&scene.obstacles);
-            battle = Battle::start(armies, &scene.obstacles, battle.version + 1, DUEL, game.seed, Some(link), scene.setup.as_ref());
+            battle = Battle::start(armies, &scene.obstacles, battle.version + 1, DUEL, game.seed, Some(link), scene.setup.as_ref(), difficulty);
             command.starting_groups(&battle);
             camera.map_size = battle.board.size;
             ui.map_size = camera.map_size;
@@ -414,7 +418,7 @@ fn run() -> Result<(), String> {
                 command.forget();
                 audio.reset();
                 effects.clear(&scene.obstacles);
-                battle = Battle::start(armies, &scene.obstacles, battle.version + 1, GAME, battle::SEED ^ frames as u64, None, scene.setup.as_ref());
+                battle = Battle::start(armies, &scene.obstacles, battle.version + 1, GAME, battle::SEED ^ frames as u64, None, scene.setup.as_ref(), difficulty);
                 command.starting_groups(&battle);
                 camera.map_size = battle.board.size;
                 ui.map_size = camera.map_size;
@@ -442,7 +446,7 @@ fn run() -> Result<(), String> {
             scene = custom_scene.as_ref().unwrap_or(&scenes[(armies > 0) as usize]);
             audio.reset();
             effects.clear(&scene.obstacles);
-            battle = Battle::start(armies, &scene.obstacles, battle.version + 1, GAME, battle::SEED, None, scene.setup.as_ref());
+            battle = Battle::start(armies, &scene.obstacles, battle.version + 1, GAME, battle::SEED, None, scene.setup.as_ref(), difficulty);
             command.starting_groups(&battle);
         }
         if !ui.modal(&lobby) || battle.link.is_some() {
@@ -459,6 +463,7 @@ fn run() -> Result<(), String> {
         effects.stand(&battle, command.picked_site(), ghost);
         let moving = benchmark.is_none() && (!ui.modal(&lobby) || battle.link.is_some());
         audio.hear(&mut effects.noises, &battle, &camera, 1., moving && battle.board.over.is_none());
+        audio.accompany(ui.modal(&lobby) && benchmark.is_none());
         audio.record(dt);
         notice.1 -= dt;
         text.clear(if size.1 > 1300 { 3.0 } else { 2.0 });
@@ -485,7 +490,7 @@ fn run() -> Result<(), String> {
             else { audio.caption() };
         let settings = ui::Settings {
             full: window.full, stats, fps, vsync: renderer.vsync(), blur: renderer.blur,
-            volume: audio.volume, mute: audio.mute, narrator_muted: audio.narrator_muted,
+            volume: audio.volume, mute: audio.mute, narrator_muted: audio.narrator_muted, music_muted: audio.music_muted,
         };
         ui.draw(&battle, &command, &camera, &lobby, armies, settings, benchmark.is_some(), message)?;
         if benchmark.is_none() && !ui.modal(&lobby) {

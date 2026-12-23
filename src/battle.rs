@@ -50,17 +50,17 @@ pub struct Battle {
 
 impl Battle {
     pub fn new(count: usize, obstacles: &[Obstacle], version: u64, rules: Rules, seed: u64, link: Option<Link>) -> Battle {
-        Self::start(count, obstacles, version, rules, seed, link, None)
+        Self::start(count, obstacles, version, rules, seed, link, None, sim::Difficulty::Easy)
     }
 
-    pub fn start(count: usize, obstacles: &[Obstacle], version: u64, rules: Rules, seed: u64, link: Option<Link>, setup: Option<&scene::Setup>) -> Battle {
+    pub fn start(count: usize, obstacles: &[Obstacle], version: u64, rules: Rules, seed: u64, link: Option<Link>, setup: Option<&scene::Setup>, difficulty: sim::Difficulty) -> Battle {
         let (send, work) = channel::<Work>();
         let (finish, receive) = channel::<Done>();
         let survival = setup.filter(|s| s.survival.is_some());
         let based = count == 0 || survival.is_some();
         let mut world = if let Some(layout) = survival {
             let players = link.as_ref().map_or(1, |l| l.players);
-            World::survival(obstacles, &layout.piles, layout.survival.unwrap(), players, seed, layout.size)
+            World::survival(obstacles, &layout.piles, layout.survival.unwrap(), players, seed, layout.size, difficulty)
         } else if !based {
             World::new_sized(count, obstacles, seed, rules, setup.map(|s| s.size).unwrap_or_default())
         } else if let Some(layout) = setup {

@@ -9,12 +9,25 @@ use ash::vk::{self, Format, ImageLayout as Layout, ImageUsageFlags as Usage};
 use kit::math::{Mat4, Vec3, vec3};
 
 const FRAMES: usize = 2;
+const BONES: usize = 10;
 const MAX_UNITS: usize = sim::MAX_UNITS;
 pub const MAX_PROPS: usize = 256;
 const LEVELS: usize = 4;
 const BUCKETS: usize = FIGURES * LEVELS * 2;
 const LISTS: u64 = 16384; // Matches the word offset in cull.slang.
 const _: () = assert!(BUCKETS * 20 <= LISTS as usize);
+
+#[test]
+fn figure_detail_never_increases_with_distance() {
+    for (figure, data) in MESHES[FIRST_FIGURE..].iter().enumerate() {
+        let mesh = kit::mesh::read(data);
+        assert_eq!(mesh.lods.len(), LEVELS, "figure {figure}");
+        for (level, pair) in mesh.lods.windows(2).enumerate() {
+            assert!(pair[0].index_count >= pair[1].index_count, "figure {figure} gains triangles after LOD {level}");
+        }
+    }
+}
+
 const SHADOW_SIZE: u32 = 2048;
 const WOOD_SIZE: u32 = 2048;
 const WOOD_LEVELS: u32 = 12;
@@ -41,6 +54,8 @@ mod slot {
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Globals {
+    bones: u64,
+    poses: u64,
     view_projection: Mat4,
     sun_projection: Mat4,
     eye: Vec3,
@@ -174,6 +189,8 @@ pub struct Renderer {
     sized: Arena,
     meshes: Vec<Mesh>,
     geometry: Buffer,
+    bones: Buffer,
+    poses: u64,
     workshop: Arena,
     models: Option<Buffer>,
     pub overhead: bool,
@@ -513,6 +530,9 @@ impl Renderer {
                 }
                 meshes.push(Mesh { center: mesh.center, extent: mesh.extent, lods });
             }
+            data.resize(data.len().next_multiple_of(16), 0);
+            let poses_at = data.len() as u64;
+            data.extend(include_bytes!("../assets/poses.bin"));
             let geometry_size = data.len() as u64;
             let light: &[u8] = include_bytes!("../assets/room.bin");
             let mut irradiance = [[0f32; 4]; 9];
@@ -525,6 +545,7 @@ impl Renderer {
             for lod in meshes.iter_mut().flat_map(|m| &mut m.lods) {
                 lod.vertices += geometry.address;
             }
+            let bones = gpu.buffer(&mut fixed, (MAX_UNITS * BONES * 32) as u64, B::STORAGE_BUFFER, false)?;
             let instances = gpu.buffer(&mut fixed, ((MAX_PROPS + MAX_UNITS + FIXTURES + MAX_PIECES) * size_of::<Instance>()) as u64, B::STORAGE_BUFFER | B::TRANSFER_DST, false)?;
             let draws_use = B::STORAGE_BUFFER | B::INDIRECT_BUFFER | B::TRANSFER_DST | B::TRANSFER_SRC;
             let draws = gpu.buffer(&mut fixed, LISTS + (BUCKETS * MAX_UNITS * 4) as u64, draws_use, false)?;
@@ -577,6 +598,8 @@ impl Renderer {
                 fixed,
                 sized: Arena::default(),
                 meshes,
+                bones,
+                poses: geometry.address + poses_at,
                 geometry,
                 workshop: Arena::default(), models: None, overhead:false,
                 irradiance,
@@ -837,6 +860,8 @@ impl Renderer {
             let center = sun_right * snap(center.dot(sun_right)) + sun_up * snap(center.dot(sun_up)) + sun * center.dot(sun);
             let range = 520.0 * camera.map_size.scale() as f32;
             let globals = Globals {
+                bones: self.bones.address,
+                poses: self.poses,
                 view_projection: if self.overhead {
                     let mut m=Mat4::ortho(camera.now.distance*tan, 20000.0);
                     m.c[0][0]/=aspect;
@@ -952,7 +977,10 @@ impl Renderer {
                 for b in start..start + BUCKETS / 2 {
                     let mesh = &self.meshes[FIRST_FIGURE + b / LEVELS % FIGURES];
                     let list = self.draws.address + LISTS + (b * MAX_UNITS * 4) as u64;
-                    send(&Push { vertices: mesh.lods[b % LEVELS].vertices, center: mesh.center, extent: mesh.extent, source: 1, list, ..base });
+                    // Direct draws use source 0. Indirect draws carry the one-based LOD
+                    // so shading follows the exact mesh selected by the cull pass.
+                    let level = b % LEVELS;
+                    send(&Push { vertices: mesh.lods[level].vertices, center: mesh.center, extent: mesh.extent, source: level as u32 + 1, list, ..base });
                     d.cmd_draw_indexed_indirect(cmd, self.draws.raw, (b * 20) as u64, 1, 20);
                 }
             };

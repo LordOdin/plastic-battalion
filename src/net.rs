@@ -9,8 +9,8 @@ use std::time::Duration;
 
 pub const PORT: u16 = 24680;
 pub const DELAY: u32 = 3;
-// The new swarm progression changes lockstep simulation and ant slot reuse.
-const HELLO: &[u8; 8] = b"PLASTI17";
+// The handshake carries the host's survival difficulty.
+const HELLO: &[u8; 8] = b"PLASTI18";
 const LARGEST: usize = 1 << 20;
 const MOST_ORDERS: usize = 64;
 const PATIENCE: Duration = Duration::from_secs(8);
@@ -19,6 +19,7 @@ const PATIENCE: Duration = Duration::from_secs(8);
 pub struct Match {
     pub count: u32,
     pub seed: u64,
+    pub difficulty: sim::Difficulty,
 }
 
 #[derive(Default)]
@@ -335,6 +336,7 @@ fn greeting(version: &str, game: Match) -> Vec<u8> {
     out.extend(name);
     out.extend(game.count.to_le_bytes());
     out.extend(game.seed.to_le_bytes());
+    out.push(game.difficulty as u8);
     out
 }
 
@@ -354,7 +356,10 @@ fn meet(stream: &mut TcpStream, version: &str, game: Match) -> Result<Match, Str
     }
     let count = u32::from_le_bytes(theirs[32..36].try_into().unwrap());
     let seed = u64::from_le_bytes(theirs[36..44].try_into().unwrap());
-    Ok(Match { count, seed })
+    let mut level = [0];
+    stream.read_exact(&mut level).map_err(lost)?;
+    let difficulty = *sim::Difficulty::ALL.get(level[0] as usize).ok_or("Unknown survival difficulty")?;
+    Ok(Match { count, seed, difficulty })
 }
 
 pub struct Host {
@@ -382,9 +387,7 @@ impl Host {
         self.guests.len() + 1
     }
 
-    pub fn count(&self) -> usize {
-        self.game.count as usize
-    }
+    pub fn game(&self) -> Match { self.game }
 
     pub fn poll(&mut self, version: &'static str, launch: bool) -> Option<(Link, Match)> {
         self.guests.retain_mut(|peer| peer.lobby_started().is_ok());
@@ -436,7 +439,7 @@ pub fn join(address: &str, version: &'static str) -> Handshake {
         let full = if address.contains(':') { address.clone() } else { format!("{address}:{PORT}") };
         let to: SocketAddr = full.to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or("That address doesn't look right")?;
         let mut stream = TcpStream::connect_timeout(&to, PATIENCE).map_err(|_| "No game found at that address")?;
-        let game = meet(&mut stream, version, Match { count: 0, seed: 0 })?;
+        let game = meet(&mut stream, version, Match { count: 0, seed: 0, difficulty: sim::Difficulty::Easy })?;
         if game.count as usize > sim::MAX_UNITS {
             return Err("That game can't be joined".to_string());
         }
@@ -544,7 +547,7 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         let mut map = SharedMap::open(std::path::Path::new("art/sugar_siege/Sugar Siege.pbmap")).unwrap();
         map.name = "Survival transfer test".into(); // Force the download path.
-        let game = Match { count: 0, seed: 7143 };
+        let game = Match { count: 0, seed: 7143, difficulty: sim::Difficulty::Impossible };
         let mut host = Host { listener, game, greet: None, guests: vec![], map: Some(map) };
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         let mut clients = vec![];
@@ -555,7 +558,8 @@ mod tests {
                 assert!(std::time::Instant::now() < deadline);
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let (mut client, _) = joining.answer.recv_timeout(PATIENCE).unwrap().unwrap();
+            let (mut client, received) = joining.answer.recv_timeout(PATIENCE).unwrap().unwrap();
+            assert_eq!(received, game);
             assert!(!client.lobby_started().unwrap());
             assert!(client.map.as_ref().unwrap().downloaded);
             clients.push(client);
@@ -572,7 +576,7 @@ mod tests {
         let mut battles = Vec::new();
         for (i, link) in clients.into_iter().enumerate() {
             assert_eq!((link.slot, link.players), (i as u8, 4));
-            let mut battle = crate::battle::Battle::start(0, &scene.obstacles, 0, crate::DUEL, game.seed, Some(link), scene.setup.as_ref());
+            let mut battle = crate::battle::Battle::start(0, &scene.obstacles, 0, crate::DUEL, game.seed, Some(link), scene.setup.as_ref(), game.difficulty);
             assert_eq!(battle.side, 0);
             let squad = battle.board.swarm.as_ref().unwrap().squad(i as u8);
             for u in 0..52 { assert_eq!(battle.chosen(u), squad.contains(&u)); }
@@ -611,7 +615,7 @@ mod tests {
             assert_eq!(battle.board.sites[slot as usize + 1].owner, slot);
             assert!(battle.board.sites.iter().all(sim::Site::ready));
             assert_eq!(battle.board.builder[0], Some(slot as u16));
-            assert_eq!(battle.board.count[1], 24);
+            assert_eq!(battle.board.count[1], 24 * 8);
             assert!(battle.board.count[0] > 52);
             assert_eq!(battle.board.swarm.as_ref().unwrap().units[52].owner, 1);
             if slot == 0 { assert_eq!(battle.board.plastic[0], 1000 - sim::Make::Tower.plan().cost + 60); }
@@ -621,7 +625,7 @@ mod tests {
     #[test]
     fn two_players_build_defenses_and_train_trucks_and_mortars_in_sync() {
         use crate::{DUEL, VERSION, battle::Battle, scene};
-        let game = Match { count: 0, seed: 7143 };
+        let game = Match { count: 0, seed: 7143, difficulty: sim::Difficulty::Easy };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();

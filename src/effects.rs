@@ -23,7 +23,8 @@ fn debris_mesh(shape: usize) -> usize {
         PIECES => SHARD,
         TURRET => crate::scene::TURRET,
         TRACK => crate::scene::TRACK,
-        _ => 2 + shape,
+        0..=5 => 2 + shape,
+        _ => crate::scene::SPECIALIST_PARTS + shape - 6,
     }
 }
 
@@ -37,7 +38,7 @@ const STEP: f32 = 1.0 / 120.0;
 const SPEED: f32 = 260.0;
 const FLASH: f32 = 0.07;
 const TINTS: [Vec3; 2] = [vec3(0.075, 0.17, 0.04), vec3(0.56, 0.36, 0.165)];
-const MUZZLES: [Vec3; 2] = [vec3(-0.1, 4.01, 2.5), vec3(-0.25, 3.2, 2.42)];
+const MUZZLES: [Vec3; 2] = [vec3(-0.1, 4.02, 2.53), vec3(-0.16, 3.19, 2.3)];
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -257,6 +258,7 @@ impl Effects {
             return;
         }
         let real = |v: i32| v as f32 / ONE as f32;
+        self.turrets(battle);
         self.show_treatment(battle, picked.is_none(), dt);
         self.obstacles.clear();
         self.obstacles.extend_from_slice(&self.scenery);
@@ -287,12 +289,15 @@ impl Effects {
                 self.chosen = [real(s.at[0]), real(s.at[1]), radius];
             }
             let mark = if picked == Some(n as u16) { 2 } else { 0 };
+            let damage = if next == 0 && s.ready() {
+                self.damage_effects(s, dt)
+            } else { 0 };
             self.fixtures.push(Instance {
                 position: vec3(real(s.at[0]), 0.0, real(s.at[1])),
                 scale: 1.0,
                 rotation: Quat::axis_angle(Vec3::UP, s.army as f32 * std::f32::consts::PI),
                 tint: TINTS[(s.army & 1) as usize],
-                kind: construction::figure(s.make) | mark << 8 | next << 16,
+                kind: construction::figure(s.make) | mark << 8 | next << 16 | damage,
             });
         }
         for (n, p) in board.piles.iter().enumerate().filter(|(_, p)| !p.scrap && p.amount > 0) {
@@ -344,6 +349,28 @@ impl Effects {
         self.fixtures.truncate(FIXTURES);
     }
 
+    fn turrets(&mut self, battle: &Battle) {
+        let t = battle.blend();
+        for (i, u) in battle.units.iter().enumerate() {
+            if u.figure & 15 != 12 { continue; }
+            let [x, z] = battle.place(i);
+            let mix = |a: f32, b: f32| a + (b - a) * t;
+            let hull = [0, 1].map(|k| mix(u.facing_from[k] as f32, u.facing_to[k] as f32));
+            let gun = [0, 1].map(|k| mix(u.gun[0][k] as f32, u.gun[1][k] as f32));
+            let kick = ((u.figure >> 4) as f32 - t).max(0.0) / 7.0;
+            let hull = Quat::axis_angle(Vec3::UP, hull[0].atan2(hull[1]));
+            let turn = if gun == [0.0; 2] { hull } else { Quat::axis_angle(Vec3::UP, gun[0].atan2(gun[1])) };
+            let mark = if battle.chosen(i as u16) { 2 } else { 0 };
+            self.fixtures.push(Instance {
+                position: vec3(x, 0.0, z) + hull.rotate(RING) + turn.rotate(vec3(0.0, 0.0, -0.55 * kick * kick)),
+                scale: 1.0,
+                rotation: turn,
+                tint: TINTS[(u.army & 1) as usize],
+                kind: crate::scene::TURRET as u32 | mark << 8,
+            });
+        }
+    }
+
     fn point(&mut self, battle: &Battle) {
         let board = &battle.board;
         let own = |s: &sim::Site| s.alive() && s.army == battle.side;
@@ -389,7 +416,8 @@ impl Effects {
             }
             let v = &battle.units[u as usize];
             let [x, z] = v.from;
-            let (sin, cos) = (v.facing_to[0] as f32, v.facing_to[1] as f32);
+            let facing = if v.figure & 15 == 12 && v.gun[1] != [0, 0] { v.gun[1] } else { v.facing_to };
+            let (sin, cos) = (facing[0] as f32, facing[1] as f32);
             let l = sin.hypot(cos).max(1.0);
             (vec3(x, 0.0, z), sin / l, cos / l)
         };
@@ -400,8 +428,8 @@ impl Effects {
                 let unit = &battle.units[from as usize];
                 let gun = unit.specialist().unwrap_or(Kind::Artillery);
                 let hand = match gun {
-                    Kind::Grenadier => vec3(-0.83, 4.64, -0.63),
-                    Kind::Mortar => vec3(0., 3.95, 2.72),
+                    Kind::Grenadier => vec3(-0.5, 4.72, 0.72),
+                    Kind::Mortar => vec3(0., 2.55, 1.68),
                     _ => vec3(0., 5.5, 3.97),
                 };
                 let start = at + vec3(hand.x * cos + hand.z * sin, hand.y, hand.z * cos - hand.x * sin);
@@ -455,14 +483,14 @@ impl Effects {
                 self.noises.push((noise, at, gain));
                 let army = if to & SITE != 0 { battle.board.sites[(to & !SITE) as usize].army } else { battle.units[to as usize].army } as usize & 1;
                 let muzzle = match gun {
-                    Some(Kind::Rpg) => vec3(-0.47, 4.14, 3.11),
-                    Some(Kind::Sniper) => vec3(-0.02, 3.15, 3.27),
-                    Some(Kind::MachineGunner) => vec3(-0.34, 1.05, 3.56),
+                    Some(Kind::Rpg) => vec3(-0.48, 4.1, 2.1),
+                    Some(Kind::Sniper) => vec3(-0.05, 2.9, 3.11),
+                    Some(Kind::MachineGunner) => vec3(-0.12, 3.07, 2.5),
                     Some(Kind::Flamethrower) => MUZZLES[1],
                     Some(Kind::FieldMedic) => vec3(0.42, 3.47, 1.92),
                     Some(Kind::Sergeant) => vec3(0.43, 4.11, 2.3),
                     Some(sim::Kind::HalfTrack) => vec3(0., 3.42, 1.96),
-                    Some(sim::Kind::Tank) => vec3(0., 2.86, 4.61),
+                    Some(sim::Kind::Tank) => vec3(0., 2.72, 5.0),
                     _ => MUZZLES[(from as usize * 7 % 5 < 2) as usize],
                 };
                 let from = if spit {
@@ -486,8 +514,7 @@ impl Effects {
                     aim + near * 0.8 + vec3(spread.x * 1.5, 2.4 + spread.y * 1.6, spread.z * 1.5)
                 } else {
                     let height = match battle.units[to as usize].specialist() {
-                        Some(Kind::MachineGunner) => 0.85,
-                        Some(Kind::Sniper) => 2.25,
+                        Some(Kind::Mortar | Kind::Sniper) => 2.25,
                         _ => 3.,
                     };
                     aim + vec3(0., height, 0.) + self.scatter(0.4)
@@ -543,12 +570,16 @@ impl Effects {
                 let away = at - burst.unwrap_or_else(|| spot(by).0);
                 let push = away.normalize();
                 let army = (battle.units[unit as usize].army & 127) as usize;
-                let charging = match kind {
-                    Kind::Soldier => unit as usize * 7 % 5 < 2,
-                    Kind::Flamethrower | Kind::FieldMedic => true,
-                    _ => false,
+                let first = PARTS * match kind {
+                    Kind::Soldier => (unit as usize * 7 % 5 < 2) as usize,
+                    Kind::Flamethrower | Kind::FieldMedic => 1,
+                    Kind::Grenadier => 2,
+                    Kind::Rpg => 3,
+                    Kind::MachineGunner => 4,
+                    Kind::Sniper => 5,
+                    Kind::Mortar => 6,
+                    _ => 0,
                 };
-                let first = charging as usize * PARTS;
                 let (hard, high) = if burst.is_some() { (1.9 - (away.length() * 0.12).min(0.8), 2.1) } else { (1.0, 1.0) };
                 let turn = Quat::axis_angle(Vec3::UP, sin.atan2(cos));
                 for part in 0..PARTS {

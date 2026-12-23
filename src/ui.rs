@@ -18,6 +18,7 @@ pub struct Settings {
     pub volume: i32,
     pub mute: bool,
     pub narrator_muted: bool,
+    pub music_muted: bool,
 }
 
 pub const ATLAS: u32 = 1536;
@@ -76,6 +77,7 @@ pub struct Ui {
     assign: bool,
     pub host_size: Option<usize>,
     pub host_survival: bool,
+    pub host_difficulty: sim::Difficulty,
     pub host_map: Option<std::path::PathBuf>,
     captured: bool,
     mapping: bool,
@@ -214,6 +216,7 @@ impl Ui {
             assign: false,
             host_size: None,
             host_survival: false,
+            host_difficulty: sim::Difficulty::Easy,
             host_map: None,
             captured: false,
             mapping: false,
@@ -340,6 +343,7 @@ impl Ui {
                 vsync: i.vsync,
                 mute: i.mute,
                 mute_narrator: i.mute_narrator,
+                mute_music: i.mute_music,
                 volume: i.volume,
                 stats: i.stats,
                 typed: std::mem::take(&mut i.typed),
@@ -409,10 +413,12 @@ impl Ui {
         };
         match action {
             "skirmish" if !online => {
+                self.skirmish.difficulty = battle.board.swarm.as_ref().map_or(sim::Difficulty::Easy, |s| s.difficulty);
                 self.skirmish.open(self.skirmish.active.clone());
                 self.page = Page::Skirmish;
             }
             "host_map" if self.page == Page::Network => {
+                self.skirmish.difficulty = self.host_difficulty;
                 self.skirmish.open(self.host_map.clone());
                 self.page = Page::HostMap;
             }
@@ -420,7 +426,13 @@ impl Ui {
             "start" if self.page == Page::HostMap && self.skirmish.error.is_none() => {
                 self.host_map = self.skirmish.path().map(ToOwned::to_owned);
                 self.host_survival = self.skirmish.survival;
+                self.host_difficulty = if self.host_survival { self.skirmish.difficulty } else { sim::Difficulty::Easy };
                 self.page = Page::Network;
+            }
+            a if matches!(self.page, Page::Skirmish | Page::HostMap) && self.skirmish.survival && a.starts_with("difficulty") => {
+                if let Ok(index) = a["difficulty".len()..].parse::<usize>() && let Some(&level) = sim::Difficulty::ALL.get(index) {
+                    self.skirmish.difficulty = level;
+                }
             }
             "browse" if matches!(self.page, Page::Skirmish | Page::HostMap) => i.browse_map = true,
             "start" if self.page == Page::Skirmish && self.skirmish.error.is_none() => i.skirmish = true,
@@ -472,6 +484,7 @@ impl Ui {
             "stats" => i.stats = true,
             "vsync" => i.vsync = true,
             "mute" => i.mute = true,
+            "music" => i.mute_music = true,
             "narrator" => i.mute_narrator = true,
             "quieter" => i.volume -= 1,
             "louder" => i.volume += 1,
@@ -614,11 +627,13 @@ impl Ui {
             let side = battle.side as usize;
             let (count, chosen, alive) = (roster.count, roster.chosen, roster.alive);
             if let Some(s) = &battle.board.swarm {
+                let factor = s.difficulty.multiplier();
                 let label = if s.wait > 0 {
-                    let action = "10% RANK UP";
-                    format!("{action} / {}s", s.wait.div_ceil(sim::TICKS_PER_SECOND))
+                    let seconds = s.wait.div_ceil(sim::TICKS_PER_SECOND);
+                    if s.wave == 0 { format!("{factor}x BUGS / {seconds}s") }
+                    else { format!("10% RANK UP / {seconds}s") }
                 } else {
-                    format!("BUGS / {}", battle.board.count[1])
+                    format!("{factor}x BUGS / {}", battle.board.count[1])
                 };
                 if let Some(link) = &battle.link {
                     self.html("team", &format!("P{} / {label}", link.slot + 1));
@@ -1012,7 +1027,7 @@ fn heading(title: &str, note: &str) -> String {
     )
 }
 
-fn match_lobby(count: usize, players: usize, address: Option<&str>, ready: bool, map: Option<&crate::net::SharedMap>, progress: Option<usize>) -> String {
+fn match_lobby(game: crate::net::Match, players: usize, address: Option<&str>, ready: bool, map: Option<&crate::net::SharedMap>, progress: Option<usize>) -> String {
     let host = address.is_some();
     let survival = map.is_some_and(|m| m.survival);
     let note = match (host, ready) {
@@ -1037,17 +1052,19 @@ fn match_lobby(count: usize, players: usize, address: Option<&str>, ready: bool,
     };
     page += &format!(r#"<div class="row roster"><div>{}</div><span>{state}</span></div>"#, escape(&name.chars().take(22).collect::<String>()));
     if survival {
+        let level = skirmish::difficulty_name(game.difficulty);
+        let factor = game.difficulty.multiplier();
         let roster = if host { format!("{players} / 4 PLAYERS") } else { "CONNECTED".into() };
         page += &format!(r#"<div class="row roster"><div>SURVIVAL</div><span>{roster}</span></div>
             <div class="row slot green"><div>SHARED HQ</div><span>DEFEND HQ</span></div>
-            <div class="row slot tan"><div>BUG SWARM</div><span>ENDLESS</span></div>"#);
+            <div class="row slot tan"><div>{level}</div><span>{factor}x BUGS</span></div>"#);
     } else {
         let green = if host { "YOU / HOST" } else { "HOST" };
         let tan = if !host { "YOU / GUEST" } else if ready { "CONNECTED" } else { "WAITING..." };
         page += &format!(r#"<div class="row roster"><div>{}</div><span>{} / 2 PLAYERS</span></div>
             <div class="row slot green"><div>GREEN ARMY</div><span>{green}</span></div>
             <div class="row slot tan"><div>TAN ARMY</div><span>{tan}</span></div>"#,
-            mode(count).to_uppercase(), if ready { 2 } else { 1 });
+            mode(game.count as usize).to_uppercase(), if ready { 2 } else { 1 });
     }
     if host && ready {
         page += &choice("launch", "START MATCH", "ENTER");
@@ -1059,11 +1076,11 @@ fn match_lobby(count: usize, players: usize, address: Option<&str>, ready: bool,
 
 impl Ui {
     fn sheet(&self, lobby: &Lobby, online: bool, armies: usize, settings: Settings) -> String {
-        let Settings { full, stats, fps, vsync, blur, volume, mute, narrator_muted } = settings;
+        let Settings { full, stats, fps, vsync, blur, volume, mute, narrator_muted, music_muted } = settings;
         let cancel = || choice("cancel", "CANCEL", "ESC");
         match lobby {
-            Lobby::Host(host, addr) => return match_lobby(host.count(), host.players(), Some(addr), host.ready(), host.map.as_ref(), host.greet.as_ref().map(|g| g.percent())),
-            Lobby::Guest(link, game) => return match_lobby(game.count as usize, 2, None, true, link.map.as_ref(), None),
+            Lobby::Host(host, addr) => return match_lobby(host.game(), host.players(), Some(addr), host.ready(), host.map.as_ref(), host.greet.as_ref().map(|g| g.percent())),
+            Lobby::Guest(link, game) => return match_lobby(*game, 2, None, true, link.map.as_ref(), None),
             Lobby::Error(e) => return heading("LOBBY CLOSED", &escape(e)) + &choice("cancel", "BACK", "ESC"),
             Lobby::Typing(addr) => {
                 return heading("JOIN LOBBY", "Enter a trusted host's address. Missing maps download automatically.")
@@ -1137,7 +1154,9 @@ impl Ui {
                     + &choice("full", "FULLSCREEN", &format!("F11   /   {}", status(full)))
                     + &choice("stats", "PERFORMANCE STATS", &format!("F1   /   {}", status(stats)))
                     + &choice("mute", if mute { "UNMUTE ALL" } else { "MUTE ALL" }, &format!("M   /   {volume}%"))
-                    + &choice("narrator", "NARRATOR", &format!("SHIFT+M   /   {}", status(!narrator_muted)))
+                    + &format!(r#"<div class="row manuals">{}{}</div>"#,
+                        choice("narrator", "NARRATOR", &format!("SHIFT+M / {}", status(!narrator_muted))),
+                        choice("music", "MENU MUSIC", status(!music_muted)))
                     + &format!(r#"<div class="row manuals">{}{}</div>"#, choice("quieter", "-  QUIETER", ""), choice("louder", "+  LOUDER", ""))
             }
             Page::Skirmish | Page::HostMap => self.skirmish.sheet(self.title, self.page == Page::HostMap),
@@ -1158,7 +1177,8 @@ impl Ui {
             Page::Network => {
                 let name = self.host_map.as_ref().and_then(|p| p.file_stem()).map_or("Tabletop".into(), |s| s.to_string_lossy());
                 let mode_row = if self.host_survival {
-                    r#"<div class="row roster"><div>HOST MODE</div><span>SURVIVAL / 4 MAX</span></div>"#.into()
+                    format!(r#"<div class="row roster"><div>SURVIVAL / 4 MAX</div><span>{} / {}x BUGS</span></div>"#,
+                        skirmish::difficulty_name(self.host_difficulty), self.host_difficulty.multiplier())
                 } else {
                     choice("host_size", "HOST MODE", &mode(self.host_size.unwrap_or(armies)).to_uppercase())
                 };
@@ -1230,7 +1250,7 @@ mod tests {
         use crate::{effects, gpu, renderer, map, window, panel, text};
         let bytes = map::load("art/sugar_siege/Sugar Siege.pbmap").unwrap();
         let (scene,geo) = map::parse(&bytes).unwrap();
-        let mut b = Battle::start(0,&scene.obstacles,1,crate::GAME,77,None,scene.setup.as_ref());
+        let mut b = Battle::start(0,&scene.obstacles,1,crate::GAME,77,None,scene.setup.as_ref(),sim::Difficulty::Easy);
         for [x,z] in [[23,-23],[-23,-23],[-23,23],[23,23],[32,0],[0,-32],[-32,0],[0,32]] {
             b.order(sim::Order { army:0, units:vec![0], act:sim::Act::Build {
                 make:sim::Make::Tower as u8,x:x*sim::ONE,z:z*sim::ONE,
@@ -1347,9 +1367,12 @@ mod tests {
         click(&mut ui, 0.5, 0.62);
         let i = tick(&mut ui, &mut battle, Input::default());
         assert!(i.mute && i.ui_click);
-        click(&mut ui, 0.5, 0.69);
+        click(&mut ui, 0.42, 0.69);
         let i = tick(&mut ui, &mut battle, Input::default());
         assert!(i.mute_narrator && !i.mute && i.ui_click);
+        click(&mut ui, 0.58, 0.69);
+        let i = tick(&mut ui, &mut battle, Input::default());
+        assert!(i.mute_music && !i.mute && i.ui_click);
         for (x, steps) in [(0.42, -1), (0.58, 1)] {
             click(&mut ui, x, 0.77);
             let i = tick(&mut ui, &mut battle, Input::default());
@@ -1384,6 +1407,7 @@ mod tests {
         let open = tick(&mut ui, &mut solo, Input { again: true, ..Default::default() });
         assert!(ui.page == Page::Skirmish && !open.skirmish && !open.again);
         assert_eq!(ui.skirmish.path(), None);
+        assert!(!ui.skirmish.sheet(true, false).contains("difficulty0"));
         ui.skirmish.browse("missing-map-for-ui-test.pbmap".into());
         let bad = tick(&mut ui, &mut solo, Input { again: true, ..Default::default() });
         assert!(!bad.skirmish && ui.skirmish.error.is_some());
@@ -1407,9 +1431,21 @@ mod tests {
 
         ui.page = Page::HostMap;
         ui.skirmish.browse("art/sugar_siege/Sugar Siege.pbmap".into());
-        assert!(ui.skirmish.sheet(false, true).contains("8 bug nests"));
+        let sheet = ui.skirmish.sheet(false, true);
+        assert!(sheet.contains("8 bug nests"));
+        assert_eq!(ui.skirmish.difficulty, sim::Difficulty::Easy);
+        assert_eq!(sheet.matches("class=\"key active\"").count(), 1);
+        assert_eq!(sheet.matches("x BUGS").count(), 4);
+        // Hit the Hard button in the rendered host selector. Adjust for the
+        // number of map navigation rows, which varies with installed maps.
+        tick(&mut ui, &mut solo, Input::default());
+        let rows = sheet.matches("class=\"choice ").count();
+        click(&mut ui, 0.54, 0.5 - (rows as f32 - 4.) / 30.);
+        tick(&mut ui, &mut solo, Input::default());
+        assert_eq!(ui.skirmish.difficulty, sim::Difficulty::Hard);
         tick(&mut ui, &mut solo, Input { again: true, ..Default::default() });
-        assert!(ui.sheet(&lobby, false, 0, Settings::default()).contains("SURVIVAL / 4 MAX"));
+        let network = ui.sheet(&lobby, false, 0, Settings::default());
+        assert!(network.contains("SURVIVAL / 4 MAX") && network.contains("HARD / 4x BUGS"));
 
         // Exercise the base HUD in the same context (RmlUi has process-wide state).
         ui.resume();

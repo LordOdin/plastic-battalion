@@ -154,8 +154,17 @@ float2 split_sum(float rough, float nv)
 float4 fragment_main(Varying v) : SV_Target
 {
     Instance item = push.instances[v.index];
-    float3 n = normalize(v.normal);
     float3 eye = push.globals.eye - v.world;
+    // Indirect draws encode LOD + 1. Use the posed triangle itself at LOD 3.
+    bool flatLod = push.source == 4;
+    float3 geometric = normalize(v.normal);
+    if (flatLod)
+    {
+        float3 face = cross(ddy(v.world), ddx(v.world));
+        if (dot(face, face) > 1e-16)
+            geometric = normalize(dot(face, eye) < 0.0 ? -face : face);
+    }
+    float3 n = geometric;
     float distance = length(eye);
     float3 view = eye / distance;
     float3 sun = push.globals.sun_direction;
@@ -181,13 +190,19 @@ float4 fragment_main(Varying v) : SV_Target
         float2 tilt = (bump.xy - 0.5) * 0.5;
         n = normalize(n + float3(tilt.x, 0.0, tilt.y) * abs(n.y));
     }
+    else if (flatLod && item.kind != 0 && team > 0.5)
+    {
+        // Skip the mould seam and fine plastic grain on subpixel faces.
+        albedo = item.tint * (0.86 + 0.2 * saturate(baked * 1.6 - 0.75));
+        soft = 1.0;
+    }
     else if (item.kind != 0 && team > 0.5)
     {
         albedo = item.tint;
         soft = 1.0;
         float3 p = v.local;
         float seam = p.x + 0.04 * sin(p.y * 2.3) + 0.05;
-        float ridge = exp(-seam * seam * 5200.0) * step(0.24, p.y) * detail * ((item.kind & 16) != 0 ? 0.0 : 1.0);
+        float ridge = exp(-seam * seam * 5200.0) * step(0.24, p.y) * detail * ((item.kind & 16) != 0 || v.surface.a > 0.5 ? 0.0 : 1.0) * saturate(1.6 - fwidth(p.x) * 70.0);
         float3 own = float3(v.index % 61, v.index % 53, v.index % 47);
         float3 cell = p * 26.0 + own;
         float speckle = value_noise(cell);
@@ -218,14 +233,28 @@ float4 fragment_main(Varying v) : SV_Target
     float3 dy = ddy(n);
     float spread = min(0.35 * (dot(dx, dx) + dot(dy, dy)), 0.25);
     rough = pow(saturate(pow(rough, 4.0) + spread), 0.25);
+    if (flatLod)
+        rough = max(rough, 0.5);
 
     float nv = max(dot(n, view), 1e-3);
     float nl = dot(n, sun);
     float turn = grain(v.clip.xy) * 2.0 * PI;
     float pane = window_light(v.world);
-    float3 shade = pane > 0.001 ? sun_shadow(v.world, normalize(v.normal), turn) : float3(0.0, 1.0, 1.0);
+    float3 shade = pane > 0.001 ? sun_shadow(v.world, geometric, turn) : float3(0.0, 1.0, 1.0);
     if (shade.x > 0.01 && nl > 0.0)
-        shade.x = min(shade.x, contact_visibility(v.world, normalize(v.normal), turn / (2.0 * PI)));
+        shade.x = min(shade.x, contact_visibility(v.world, geometric, turn / (2.0 * PI)));
+    uint stage = damage(item);
+    if (stage != 0)
+    {
+        float3 p = v.local;
+        float3 own = float3(item.position.x, 0.0, item.position.z);
+        float under = max(broken(item, p.xz) - p.y, 0.0);
+        float cloud = value_noise(p * 0.45 + own) * 0.75 + value_noise(p * 1.7 + own) * 0.25;
+        float burnt = smoothstep(0.8 - 0.1 * stage, 1.05 - 0.1 * stage, cloud) * 0.7;
+        burnt = saturate(burnt + exp(-under * 0.8) * (0.2 + 0.5 * cloud));
+        albedo = lerp(albedo, albedo * 0.22 + 0.006, burnt);
+        rough = lerp(rough, 0.6, burnt);
+    }
     float3 light = push.globals.sun_color * pane;
 
     float3 half_way = normalize(view + sun);

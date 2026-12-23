@@ -1,5 +1,6 @@
 pub mod math;
 pub mod mesh;
+pub mod tape;
 
 /// Shared between baked cargo and the delivery animation. Units are centimetres.
 pub mod bricks {

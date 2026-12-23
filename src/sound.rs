@@ -108,7 +108,38 @@ struct Turning {
     goal: [f32; 2],
 }
 
+use kit::tape::Reel;
+const MARCH: &[u8] = include_bytes!("../assets/sounds/march.tape");
+
+#[derive(Default)]
+struct Tune {
+    at: usize,
+    reels: [Reel; 2],
+    now: f32,
+    goal: f32,
+}
+
+impl Tune {
+    fn fill(&mut self, out: &mut [f32]) {
+        if self.goal == 0.0 && self.now < 0.001 {
+            *self = Tune::default();
+            return;
+        }
+        for frame in out.chunks_exact_mut(2) {
+            self.now += (self.goal - self.now) * 0.00005;
+            for (side, x) in frame.iter_mut().enumerate() {
+                *x += self.reels[side].read(MARCH[self.at] >> (side * 4) & 15) * self.now;
+            }
+            self.at += 1;
+            if self.at == MARCH.len() {
+                (self.at, self.reels) = (0, Default::default());
+            }
+        }
+    }
+}
+
 struct Mixer {
+    tune: Tune,
     clips: Vec<Vec<f32>>,
     voices: Vec<Voice>,
     speech: &'static [u8],
@@ -129,6 +160,7 @@ fn clip(data: &[u8]) -> Vec<f32> {
 impl Mixer {
     fn new() -> Mixer {
         Mixer {
+            tune: Tune::default(),
             clips: CLIPS.iter().map(|c| clip(c)).collect(),
             voices: Vec::with_capacity(VOICES),
             speech: &[],
@@ -189,6 +221,7 @@ impl Mixer {
                 l.at = (l.at + 1) % data.len();
             }
         }
+        self.tune.fill(out);
         for frame in out.chunks_exact_mut(2) {
             // Keep speech centered, independent of the camera and the effect voice limit.
             if let Some((sample, rest)) = self.speech.split_first_chunk::<2>() {
@@ -240,6 +273,7 @@ pub struct Sound {
     pub volume: i32,
     pub mute: bool,
     pub narrator_muted: bool,
+    pub music_muted: bool,
     random: u32,
     announcer: announcer::Announcer,
 }
@@ -271,6 +305,7 @@ impl Sound {
             volume,
             mute,
             narrator_muted,
+            music_muted: saved.next() == Some("off"),
             random: 0x1234_5677,
             announcer: Default::default(),
         };
@@ -314,13 +349,24 @@ impl Sound {
         self.tune();
         if let Some(place) = &self.place {
             let status = |muted| if muted { "off" } else { "on" };
-            let _ = std::fs::write(place, format!("{} {} {}\n", self.volume, status(self.mute), status(self.narrator_muted)));
+            let _ = std::fs::write(place, format!("{} {} {} {}\n", self.volume, status(self.mute), status(self.narrator_muted), status(self.music_muted)));
         }
     }
 
     pub fn silence(&mut self) {
         self.mute = !self.mute;
         self.keep();
+    }
+
+    pub fn toggle_music(&mut self) {
+        self.music_muted = !self.music_muted;
+        self.keep();
+    }
+
+    pub fn accompany(&self, menu: bool) {
+        if let Some(mixer) = &self.mixer {
+            hold(mixer).tune.goal = if menu && !self.music_muted { 0.32 } else { 0.0 };
+        }
     }
 
     pub fn toggle_narrator(&mut self) {
@@ -583,6 +629,18 @@ mod tests {
         assert!(mixer.voices.iter().any(|v| v.sides[0] == 0.9));
         mixer.add(voice(Noise::Boom, 0.01));
         assert!(mixer.voices.iter().all(|v| v.sides[0] != 0.01));
+    }
+
+    #[test]
+    fn the_march_goes_round_and_fades_away() {
+        let mut mixer = Mixer::new();
+        (mixer.volume, mixer.level, mixer.tune.goal) = (1.0, 1.0, 0.32);
+        let blocks = MARCH.len() / BLOCK + 20;
+        assert!((0.15..0.5).contains(&loudest(&mut mixer, blocks)));
+        assert!(mixer.tune.at < 48000 && mixer.tune.at > 0);
+        mixer.tune.goal = 0.0;
+        loudest(&mut mixer, 300);
+        assert_eq!((loudest(&mut mixer, 5), mixer.tune.at), (0.0, 0));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use crate::*;
 #[path = "survival.rs"]
 mod survival;
-pub use survival::{Arena, Swarm};
+pub use survival::{Arena, Difficulty, Swarm};
 use survival::Bug;
 
 pub const SITE: u16 = 0x8000;
@@ -608,6 +608,7 @@ impl World {
         self.target.push(ALONE);
         self.reload.push((i * 13 % 30) as u8);
         self.kick.push(0);
+        self.motion.push(Default::default());
         self.glued.push(0);
         self.sorted.push(0);
         self.packed.push([0; 2]);

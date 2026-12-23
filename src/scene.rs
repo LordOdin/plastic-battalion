@@ -21,7 +21,8 @@ pub enum Model {
 }
 
 pub const DEFENSE: usize = SPECIALIST + sim::Kind::SPECIALISTS.len();
-pub const FIGURES: usize = ANT + 3;
+pub const SPECIALIST_PARTS: usize = ANT + 3;
+pub const FIGURES: usize = SPECIALIST_PARTS + 5 * 3;
 pub const ANT: usize = DEFENSE + sim::Make::ALL.len() - sim::Make::Pillbox as usize;
 pub const GRENADE: u32 = 33;
 pub const ROCKET: u32 = 34;
@@ -36,7 +37,7 @@ pub const HOSE: u32 = 26;
 pub const NOZZLE: u32 = 27;
 pub const CARGO: u32 = 20;
 pub const FLAG: u32 = 19;
-pub const PARTS: usize = 6;
+pub const PARTS: usize = 7 * 3;
 pub const SHARD: usize = 11;
 pub const BUILDING: u32 = 12;
 pub const HEAP: u32 = 18;
@@ -103,6 +104,21 @@ pub const MESHES: [&[u8]; FIRST_FIGURE + FIGURES] = [
     include_bytes!("../art/sugar_siege/ant.mesh"),
     include_bytes!("../art/sugar_siege/cricket.mesh"),
     include_bytes!("../art/sugar_siege/beetle.mesh"),
+    include_bytes!("../assets/meshes/grenadier_legs.mesh"),
+    include_bytes!("../assets/meshes/grenadier_chest.mesh"),
+    include_bytes!("../assets/meshes/grenadier_head.mesh"),
+    include_bytes!("../assets/meshes/rpg_legs.mesh"),
+    include_bytes!("../assets/meshes/rpg_chest.mesh"),
+    include_bytes!("../assets/meshes/rpg_head.mesh"),
+    include_bytes!("../assets/meshes/gunner_legs.mesh"),
+    include_bytes!("../assets/meshes/gunner_chest.mesh"),
+    include_bytes!("../assets/meshes/gunner_head.mesh"),
+    include_bytes!("../assets/meshes/sniper_legs.mesh"),
+    include_bytes!("../assets/meshes/sniper_chest.mesh"),
+    include_bytes!("../assets/meshes/sniper_head.mesh"),
+    include_bytes!("../assets/meshes/mortar_legs.mesh"),
+    include_bytes!("../assets/meshes/mortar_chest.mesh"),
+    include_bytes!("../assets/meshes/mortar_head.mesh"),
 ];
 
 const WHITE: Vec3 = vec3(1.0, 1.0, 1.0);
@@ -238,6 +254,12 @@ fn toy_units_are_moulded_in_team_plastic_at_every_lod() {
             // The resource bricks are separate, staged parts in the loaded truck mesh.
             for vertex in lod.vertices.chunks_exact(mesh::VERTEX_SIZE) {
                 if model == TRUCK as usize + 1 && vertex[19] != 0 { continue; }
+                // Skinned meshes repurpose the surface bytes for bone indices and blend weight.
+                if matches!(model, 0 | 1 | 35 | 36 | 38 | 39 | 42) {
+                    let (a, b) = (vertex[17] & 15, vertex[17] >> 4);
+                    assert!(a < 10 && (b < 10 || (b == 15 && vertex[18] == 255)), "invalid skin on {model}");
+                    continue;
+                }
                 assert_eq!(vertex[18], 255, "fixed paint on unit {model} at level {level}");
             }
         }

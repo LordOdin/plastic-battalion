@@ -1,5 +1,14 @@
+struct Bone
+{
+    float4 turn;
+    float3 shift;
+    float size;
+};
+
 struct Globals
 {
+    Bone* bones;
+    float4* poses;
     float4x4 view_projection;
     float4x4 sun_projection;
     float3 eye;
@@ -53,6 +62,9 @@ struct Unit
     uint facing_to;
     uint stride;
     uint info;
+    uint mood;
+    uint gun_from;
+    uint gun_to;
 };
 
 struct Draw
@@ -154,16 +166,54 @@ float4 unorm8(uint v)
     return float4(v & 255, v >> 8 & 255, v >> 16 & 255, v >> 24) / 255.0;
 }
 
+static const uint POSED = 64;
+static const uint BONES = 10;
+
+bool posed(Instance i)
+{
+    return (i.kind & POSED) != 0;
+}
+
+float3 pull(uint index, Vertex v, float3 p, bool way)
+{
+    uint word = v.words[4];
+    Bone* bones = push.globals.bones;
+    uint own = (index - push.globals.prop_count) * BONES;
+    Bone a = bones[own + (word >> 8 & 15)];
+    // A rigid vertex has full weight on a and stores 15 for its unused second bone.
+    uint other = word >> 12 & 15;
+    Bone b = bones[own + (other < BONES ? other : 0)];
+    float share = float(word >> 16 & 255) / 255.0;
+    precise float3 q = rotate(a.turn, p);
+    precise float3 r = rotate(b.turn, p);
+    if (!way)
+    {
+        q = q * a.size + a.shift;
+        r = r * b.size + b.shift;
+    }
+    precise float3 o = q * share + r * (1.0 - share);
+    return o;
+}
+
+
 // Building vertex thickness holds a one-based brick ID. Surface.w is the
 // distance to the covering brick, zero for exposed parts, 255 for equipment.
 // Keep the same visibility test in color, depth and shadow passes.
 static const uint BUILDING = 32;
-float3 assembled(Instance i, Vertex v)
+uint damage(Instance i)
 {
+    return (i.kind & BUILDING) != 0 ? (i.kind >> 10 & 3) : 0;
+}
+
+float3 assembled(uint index, Instance i, Vertex v)
+{
+    if (posed(i))
+        return pull(index, v, vertex_local(v), false);
     uint range = v.words[4] >> 24;
     if ((i.kind & BUILDING) != 0)
     {
-        uint next = i.kind >> 16; // Zero denotes a complete building or placement preview.
+        // A completed, damaged site reuses the construction ordinal for height.
+        uint next = damage(i) == 0 ? i.kind >> 16 : 0;
         uint id = v.words[1] >> 16;
         if (range == 255)
             return next == 0 ? vertex_local(v) : float3(0);
@@ -214,6 +264,30 @@ float value_noise(float3 p)
     float4 c = lerp(a, b, f.z);
     float2 d = lerp(c.xz, c.yw, f.x);
     return lerp(d.x, d.y, f.y);
+}
+
+float broken(Instance i, float2 at)
+{
+    uint stage = damage(i);
+    bool tower = (i.kind >> 12 & 15) == 15;
+    float side = tower ? 3.5 : float(i.kind >> 12 & 15);
+    float tall = float(i.kind >> 16) * 0.01;
+    float seed = hash(i.position.xz);
+    uint bites = stage == 1 ? 1 : stage == 2 ? 2 : 4;
+    float top = tall + 2.0;
+    for (uint n = 0; n < bites; n++)
+    {
+        float turn = 0.785398 + 1.570796 * (floor(seed * 4.0) + float(n * 2 + n / 2));
+        float2 center = float2(cos(turn), sin(turn)) * side * 1.25;
+        float own = frac(seed * 7.0 + n * 0.37);
+        float reach = side * (0.42 + 0.1 * stage + 0.2 * own);
+        float floor_at = tall * (0.82 - 0.18 * stage + 0.16 * own);
+        top = min(top, floor_at + max(length(at - center) - reach, 0.0) * 3.2);
+    }
+    float rough = (value_noise(float3(at * 1.1, seed * 40.0)) - 0.5) * 1.3 + (value_noise(float3(at * 2.7, seed * 90.0)) - 0.5) * 0.3;
+    if (tower && stage == 3)
+        top = tall * lerp(0.58, 0.93, smoothstep(1.7, 2.5, length(at)));
+    return max(top + rough, tower ? 6.4 : 0.5);
 }
 
 float view_depth(float d)

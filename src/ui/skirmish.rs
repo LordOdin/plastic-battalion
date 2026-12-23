@@ -13,6 +13,17 @@ pub struct Skirmish {
     selected: usize,
     preview: String,
     pub survival: bool,
+    pub difficulty: sim::Difficulty,
+}
+
+pub(super) fn difficulty_name(level: sim::Difficulty) -> &'static str {
+    use sim::Difficulty::*;
+    match level {
+        Easy => "EASY",
+        Medium => "MEDIUM",
+        Hard => "HARD",
+        Impossible => "IMPOSSIBLE",
+    }
 }
 
 impl Skirmish {
@@ -65,7 +76,7 @@ impl Skirmish {
     }
 
     pub fn sheet(&self, title: bool, hosting: bool) -> String {
-        let note = if self.survival { "Defend the central HQ. Each player starts with one squad." }
+        let note = if self.survival { "Difficulty changes the number of bugs per wave." }
             else if hosting { "Guests automatically receive the selected map if needed." }
             else if title { "Choose a battlefield for a solo match." }
             else { "Starting a skirmish replaces the current battle." };
@@ -74,6 +85,15 @@ impl Skirmish {
             write!(page, r#"<div class="maperror">{}<br/>{}</div>"#, self.name(self.selected), escape(&e.chars().take(110).collect::<String>())).unwrap();
         } else {
             page += &self.preview;
+        }
+        if self.survival {
+            page += r#"<div class="row difficulty">"#;
+            for level in sim::Difficulty::ALL {
+                let active = if level == self.difficulty { "active" } else { "" };
+                write!(page, r#"<div class="key {active}" action="difficulty{}"><div>{}</div><span>{}x BUGS</span></div>"#,
+                    level as u8, difficulty_name(level), level.multiplier()).unwrap();
+            }
+            page += "</div>";
         }
         let first = self.selected / PER_PAGE * PER_PAGE;
         for n in first..(first + PER_PAGE).min(self.maps.len() + 1) {
